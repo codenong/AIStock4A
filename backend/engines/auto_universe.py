@@ -89,6 +89,8 @@ def build_auto_universe_from_sectors(
     profiles: List[StockProfile] = []
     for m in sector_members:
         series = klines_raw.get(m.code, [])
+        if isinstance(series, dict):
+            series = series.get("nodes") or series.get("bars") or series.get("klines") or []
         avg_turn_wan = 0.0
         is_susp = True
         if isinstance(series, list) and len(series) >= 1:
