@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AIStock4A · 自上而下战略看板</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --card-hover: #263449;
+      --border: #334155;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --green: #22c55e;
+      --red: #ef4444;
+      --amber: #f59e0b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .container { max-width: 1280px; margin: 0 auto; padding: 20px; }
+    .header {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+      gap: 12px; margin-bottom: 18px; padding-bottom: 14px; border-bottom: 1px solid var(--border);
+    }
+    .header h1 { margin: 0; font-size: 20px; font-weight: 600; }
+    .actions { display: flex; gap: 10px; align-items: center; }
+    .btn {
+      background: var(--card); color: var(--text); border: 1px solid var(--border);
+      padding: 7px 14px; border-radius: 6px; cursor: pointer; font-size: 13px;
+    }
+    .btn:hover { background: var(--card-hover); }
+    .btn-primary { background: #0284c7; border-color: #0284c7; color: #fff; }
+    .btn-primary:hover { background: #0369a1; }
+
+    .regime-banner {
+      padding: 14px 18px; border-radius: 8px; margin-bottom: 20px;
+      border: 1px solid var(--border); background: var(--card);
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px;
+    }
+    .regime-CRASH_FRENZY { border-color: var(--red); background: rgba(239, 68, 68, 0.12); }
+    .regime-BULL_FRENZY { border-color: var(--green); background: rgba(34, 197, 94, 0.12); }
+    .regime-NORMAL { border-color: var(--accent); }
+    .badge {
+      display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 12px; font-weight: 600;
+    }
+    .badge-red { background: rgba(239,68,68,0.2); color: #fca5a5; }
+    .badge-green { background: rgba(34,197,94,0.2); color: #86efac; }
+    .badge-amber { background: rgba(245,158,11,0.2); color: #fcd34d; }
+    .badge-blue { background: rgba(56,189,248,0.2); color: #7dd3fc; }
+
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 18px; margin-bottom: 20px; }
+    .panel {
+      background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 16px;
+      margin-bottom: 18px;
+    }
+    .panel h2 { margin: 0 0 12px 0; font-size: 16px; display: flex; justify-content: space-between; align-items: center; }
+    .tabs { display: flex; gap: 8px; margin-bottom: 12px; }
+    .tab {
+      padding: 5px 12px; border-radius: 6px; font-size: 13px; cursor: pointer;
+      background: transparent; border: 1px solid var(--border); color: var(--muted);
+    }
+    .tab.active { background: var(--accent); border-color: var(--accent); color: #0f172a; font-weight: 600; }
+
+    .item-card {
+      border: 1px solid var(--border); border-radius: 6px; padding: 12px; margin-bottom: 10px;
+      background: rgba(15, 23, 42, 0.45);
+    }
+    .item-head {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+      gap: 8px; cursor: pointer;
+    }
+    .item-title { font-weight: 600; font-size: 14px; }
+    .item-meta { font-size: 12px; color: var(--muted); margin-top: 4px; }
+    .item-detail {
+      margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border);
+      font-size: 13px; color: #cbd5e1; display: none;
+    }
+    .item-card.open .item-detail { display: block; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 500; }
+    .empty { color: var(--muted); font-size: 13px; padding: 12px 0; }
+    .toast { font-size: 13px; color: var(--amber); margin-left: 8px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div>
+        <h1>AIStock4A · 自上而下战略看板</h1>
+        <div style="font-size:12px;color:var(--muted);">全局闸门 → 全球风向标与短/中/长白名单 → 等待触发重点池 → T+1 真实撮合</div>
+      </div>
+      <div class="actions">
+        <a href="/static/index.html" class="btn" style="text-decoration:none;">返回主看板</a>
+        <button class="btn" onclick="triggerRun(1)">干跑预览</button>
+        <button class="btn btn-primary" onclick="triggerRun(0)">强制运行一次</button>
+        <span id="statusMsg" class="toast"></span>
+      </div>
+    </div>
+
+    <div id="regimeBanner" class="regime-banner">加载全局状态中...</div>
+
+    <div class="grid-2">
+      <div class="panel">
+        <h2>
+          <span>重点关注 · 等待事件/突破触发</span>
+          <span id="focusCount" class="badge badge-amber">0</span>
+        </h2>
+        <div id="focusList"></div>
+      </div>
+
+      <div class="panel">
+        <h2>
+          <span>当前持仓（含持仓保护不剔除）</span>
+          <span id="posCount" class="badge badge-blue">0</span>
+        </h2>
+        <div id="posList"></div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>
+        <span>背景周期常规列表（点击条目展开背景、当前信息与阶段）</span>
+        <span id="wlCount" class="badge badge-blue">0</span>
+      </h2>
+      <div class="tabs">
+        <button class="tab active" data-tier="short" onclick="switchTier('short')">短期背景 (short)</button>
+        <button class="tab" data-tier="mid" onclick="switchTier('mid')">中期背景 (mid)</button>
+        <button class="tab" data-tier="long" onclick="switchTier('long')">长期背景 (long)</button>
+      </div>
+      <div id="tierList"></div>
+    </div>
+
+    <div class="grid-2">
+      <div class="panel">
+        <h2><span>次日 T+1 待执行预案</span><span id="planCount" class="badge badge-blue">0</span></h2>
+        <div id="planList"></div>
+      </div>
+      <div class="panel">
+        <h2><span>真实含费成交流水 (最近50条)</span></h2>
+        <div id="ledgerList"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let currentTier = "short";
+    let cachedData = null;
+
+    function badgeForRegime(status) {
+      if (status === "CRASH_FRENZY") return '<span class="badge badge-red">发疯杀跌 · 禁买熔断</span>';
+      if (status === "BULL_FRENZY") return '<span class="badge badge-green">发疯上涨 · 锁仓持有</span>';
+      return '<span class="badge badge-blue">常态震荡 · 标准运行</span>';
+    }
+
+    function renderCard(item, defaultOpen = false) {
+      const prot = item.removal_blocked_by_position ? '<span class="badge badge-amber">持仓保护</span>' : '';
+      const bn = item.is_bottleneck ? '<span class="badge badge-green">卡脖子环节</span>' : '';
+      const cats = (item.catalysts || []).join("；") || "暂无";
+      const fals = (item.falsification_signals || []).join("；") || "暂无";
+      return `
+        <div class="item-card ${defaultOpen ? 'open' : ''}" onclick="this.classList.toggle('open')">
+          <div class="item-head">
+            <span class="item-title">${item.name} (${item.code})</span>
+            <div>${bn} ${prot} <span class="badge badge-blue">${item.weinstein_stage_label || ('阶段'+item.weinstein_stage)}</span></div>
+          </div>
+          <div class="item-meta">主线: ${item.theme} · 环节: ${item.sub_sector} · 周期: ${item.horizon_tier} · ${item.current_info}</div>
+          <div class="item-detail">
+            <div><strong>大背景逻辑：</strong>${item.background_summary}</div>
+            <div style="margin-top:4px;"><strong>待触发催化：</strong>${cats}</div>
+            <div style="margin-top:4px;"><strong>证伪条件：</strong>${fals}</div>
+          </div>
+        </div>
+      `;
+    }
+
+    function switchTier(tier) {
+      currentTier = tier;
+      document.querySelectorAll(".tab").forEach(el => {
+        el.classList.toggle("active", el.dataset.tier === tier);
+      });
+      renderTierList();
+    }
+
+    function renderTierList() {
+      if (!cachedData) return;
+      const byH = (cachedData.auto_pool && cachedData.auto_pool.watchlist_by_horizon) || {};
+      const items = byH[currentTier] || [];
+      const el = document.getElementById("tierList");
+      el.innerHTML = items.length ? items.map(i => renderCard(i, false)).join("") : '<div class="empty">当前周期暂无常规观察标的</div>';
+    }
+
+    function renderAll(data) {
+      cachedData = data;
+      const r = data.regime || {};
+      const banner = document.getElementById("regimeBanner");
+      banner.className = "regime-banner regime-" + (r.status || "NORMAL");
+      banner.innerHTML = `
+        <div>
+          ${badgeForRegime(r.status)}
+          <span style="margin-left:10px;font-size:13px;">日期: ${r.date || '-'} · 上涨占比: ${((r.up_ratio||0)*100).toFixed(1)}% · 量比: ${r.turnover_ratio||1}x</span>
+          <div style="font-size:12px;color:var(--muted);margin-top:4px;">依据: ${(r.reasons||[]).join("；")}</div>
+        </div>
+        <div style="font-size:13px;">
+          允许新买: <strong>${r.allow_new_buy ? "是" : "否"}</strong> ·
+          止损系数: <strong>${r.stop_loss_factor}x</strong> ·
+          关闭时间止损: <strong>${r.disable_time_stop ? "是" : "否"}</strong>
+        </div>
+      `;
+
+      const pool = data.auto_pool || {};
+      const focus = pool.focus_waiting || [];
+      document.getElementById("focusCount").textContent = focus.length;
+      document.getElementById("focusList").innerHTML = focus.length
+        ? focus.map(i => renderCard(i, true)).join("")
+        : '<div class="empty">暂无等待事件触发的重点标的（请先运行一次盘后管道并生成 chain_analyses.json）</div>';
+
+      const heldProt = pool.held_protected || [];
+      const positions = data.positions || [];
+      document.getElementById("posCount").textContent = positions.length || heldProt.length;
+      if (positions.length) {
+        document.getElementById("posList").innerHTML = positions.map(p => `
+          <div class="item-card open">
+            <div class="item-head">
+              <span class="item-title">${p.name} (${p.code})</span>
+              <span class="badge badge-blue">${p.qty} 股 · 成本 ${p.effective_cost}</span>
+            </div>
+            <div class="item-meta">买入日: ${p.buy_date} · 持有第 ${p.holding_days} 天 · 峰值收益 ${p.peak_rate_pct}% · 止损线 -${p.effective_stop_loss_pct}%</div>
+          </div>
+        `).join("") + heldProt.filter(h => h.removal_blocked_by_position).map(h => renderCard(h, false)).join("");
+      } else {
+        document.getElementById("posList").innerHTML = '<div class="empty">当前空仓</div>';
+      }
+
+      const byH = pool.watchlist_by_horizon || {};
+      const totalWl = (byH.short||[]).length + (byH.mid||[]).length + (byH.long||[]).length;
+      document.getElementById("wlCount").textContent = totalWl;
+      renderTierList();
+
+      const plans = data.pending_plans || [];
+      document.getElementById("planCount").textContent = plans.length;
+      document.getElementById("planList").innerHTML = plans.length ? plans.map(p => `
+        <div class="item-card open">
+          <div class="item-head">
+            <span class="item-title">${p.name} (${p.code}) · ${p.signal_tier}</span>
+            <span class="badge badge-green">目标金额 ¥${p.target_amount}</span>
+          </div>
+          <div class="item-meta">参考价 ${p.ref_close} · 跳空保护 [${p.min_buy_gap_pct}%, +${p.max_buy_gap_pct}%] · 止损 -${p.effective_stop_loss_pct}% / ${p.time_stop_days}天</div>
+        </div>
+      `).join("") : '<div class="empty">暂无次日待执行预案</div>';
+
+      const ledger = data.trade_ledger || [];
+      document.getElementById("ledgerList").innerHTML = ledger.length ? `
+        <table>
+          <thead><tr><th>日期</th><th>代码</th><th>方向</th><th>成交价</th><th>数量</th><th>净盈亏</th></tr></thead>
+          <tbody>${ledger.map(l => `
+            <tr>
+              <td>${l.date}</td><td>${l.code}</td><td>${l.action}</td>
+              <td>${l.fill_price ?? '-'}</td><td>${l.qty}</td>
+              <td style="color:${(l.net_pnl||0)>=0?'var(--green)':'var(--red)'}">${l.net_pnl != null ? l.net_pnl : '-'}</td>
+            </tr>`).join("")}
+          </tbody>
+        </table>
+      ` : '<div class="empty">暂无成交流水</div>';
+    }
+
+    async function loadOverview() {
+      try {
+        const res = await fetch("/api/topdown/overview");
+        if (!res.ok) throw new Error("接口未挂载 (" + res.status + ")，请确认已在 backend/main.py 挂载 topdown_router");
+        const json = await res.json();
+        renderAll(json.data);
+      } catch (e) {
+        document.getElementById("regimeBanner").innerHTML = `<span style="color:var(--red)">${e.message}</span>`;
+      }
+    }
+
+    async function triggerRun(dryRun) {
+      const msg = document.getElementById("statusMsg");
+      msg.textContent = dryRun ? "正在干跑预览..." : "正在强制运行...";
+      try {
+        const res = await fetch(`/api/topdown/run?dry_run=${dryRun}`, { method: "POST" });
+        const json = await res.json();
+        msg.textContent = `完成 (${json.data.date} · 白名单 ${json.data.whitelist_count} · 预案 ${json.data.next_day_plans_created})`;
+        await loadOverview();
+      } catch (e) {
+        msg.textContent = "运行失败: " + e.message;
+      }
+    }
+
+    loadOverview();
+  </script>
+</body>
+</html>
