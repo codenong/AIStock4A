@@ -88,7 +88,8 @@ def build_auto_universe_from_sectors(
     """
     profiles: List[StockProfile] = []
     for m in sector_members:
-        series = klines_raw.get(m.code, [])
+        bare = m.code[2:] if len(m.code) > 2 and m.code[:2].lower() in ("sh", "sz", "bj") else m.code
+        series = klines_raw.get(m.code) or klines_raw.get(bare) or []
         if isinstance(series, dict):
             series = series.get("nodes") or series.get("bars") or series.get("klines") or []
         avg_turn_wan = 0.0
@@ -202,6 +203,39 @@ class AutoPoolManager:
             )
             kept_codes.add(code)
             self._bucket_entry(snapshot, entry)
+
+        # 2.5 若板块处于AI推演利多方向，但本地 klines.json 暂未收录该种子股行情，保留在对应周期常规观察池（不参与实盘/模拟买入）
+        for analysis in chain_analyses:
+            bullish_impacts = [imp for imp in analysis.chain_impacts if imp.direction == "利多"]
+            for imp in bullish_impacts:
+                for prof in universe:
+                    if prof.code in kept_codes or prof.is_st:
+                        continue
+                    if imp.sub_sector not in prof.sub_sectors:
+                        continue
+                    if prof.code in domestic_snapshots:
+                        continue
+                    entry = PoolEntry(
+                        code=prof.code,
+                        name=prof.name,
+                        horizon_tier=imp.primary_horizon,
+                        focus_status=FocusStatus.WATCHLIST.value,
+                        has_position=False,
+                        removal_blocked_by_position=False,
+                        theme=analysis.theme.value,
+                        sub_sector=imp.sub_sector,
+                        background_summary=analysis.event_summary,
+                        current_info="本地 klines.json 暂缺该股行情（仅观察，待补充K线后参与共振）",
+                        weinstein_stage=1,
+                        weinstein_stage_label=STAGE_LABELS[1],
+                        is_bottleneck=imp.is_bottleneck,
+                        purity_score=round(prof.theme_revenue_ratio * 100.0, 1),
+                        catalysts=list(analysis.key_catalysts_ahead),
+                        falsification_signals=list(analysis.falsification_signals),
+                        updated_at=date,
+                    )
+                    kept_codes.add(prof.code)
+                    self._bucket_entry(snapshot, entry)
 
         # 3. 检查旧池子与持仓：无持仓且不在新白名单 -> 自动剔除；有持仓 -> 强制保留！
         for code, pos in held_map.items():

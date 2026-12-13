@@ -108,6 +108,14 @@
 
     <div id="regimeBanner" class="regime-banner">加载全局状态中...</div>
 
+    <div class="panel">
+      <h2>
+        <span>🌐 海外风向标异动与 AI 产业链推演</span>
+        <span id="chainCount" class="badge badge-blue">0</span>
+      </h2>
+      <div id="chainList"></div>
+    </div>
+
     <div class="grid-2">
       <div class="panel">
         <h2>
@@ -216,6 +224,39 @@
         </div>
       `;
 
+      const chains = data.chain_analyses || [];
+      document.getElementById("chainCount").textContent = chains.length;
+      document.getElementById("chainList").innerHTML = chains.length ? chains.map(c => {
+        const rows = (c.chain_impacts || []).map(imp => {
+          const dirCls = imp.direction === "利多" ? "badge-green" : (imp.direction === "利空" ? "badge-red" : "badge-amber");
+          const bn = imp.is_bottleneck ? '<span class="badge badge-amber">卡脖子</span>' : '';
+          return `<tr>
+            <td>${imp.stage}</td>
+            <td><strong>${imp.sub_sector}</strong> ${bn}</td>
+            <td><span class="badge ${dirCls}">${imp.direction}</span></td>
+            <td>${imp.primary_horizon} / ${imp.drive_type}</td>
+            <td style="color:#cbd5e1;">${imp.mechanism}</td>
+          </tr>`;
+        }).join("");
+        const cats = (c.key_catalysts_ahead || []).join("；") || "暂无";
+        const fals = (c.falsification_signals || []).join("；") || "暂无";
+        return `
+          <div class="item-card open">
+            <div class="item-head">
+              <span class="item-title">主线: ${c.theme} · ${c.expectation_gap}</span>
+              <span class="badge badge-blue">${c.impact_source}</span>
+            </div>
+            <div style="font-size:13px;margin:8px 0;color:#e2e8f0;">${c.event_summary}</div>
+            <table>
+              <thead><tr><th>环节</th><th>细分板块</th><th>方向</th><th>周期/驱动</th><th>传导机制</th></tr></thead>
+              <tbody>${rows}</tbody>
+            </table>
+            <div class="item-meta" style="margin-top:8px;"><strong>前瞻催化：</strong>${cats}</div>
+            <div class="item-meta"><strong>证伪条件：</strong>${fals}</div>
+          </div>
+        `;
+      }).join("") : '<div class="empty">暂无 AI 产业链推演结果（请点击右上角“强制运行一次”）</div>';
+
       const pool = data.auto_pool || {};
       const focus = pool.focus_waiting || [];
       document.getElementById("focusCount").textContent = focus.length;
@@ -274,7 +315,7 @@
 
     async function loadOverview() {
       try {
-        const res = await fetch("/api/topdown/overview");
+        const res = await fetch("/api/topdown/overview", { cache: "no-store" });
         if (!res.ok) throw new Error("接口未挂载 (" + res.status + ")，请确认已在 backend/main.py 挂载 topdown_router");
         const json = await res.json();
         renderAll(json.data);
@@ -287,7 +328,8 @@
       const msg = document.getElementById("statusMsg");
       msg.textContent = dryRun ? "正在干跑预览..." : "正在强制运行...";
       try {
-        const res = await fetch(`/api/topdown/run?dry_run=${dryRun}`, { method: "POST" });
+        const forceFlag = dryRun ? 0 : 1;
+        const res = await fetch(`/api/topdown/run?dry_run=${dryRun}&force=${forceFlag}`, { method: "POST" });
         const json = await res.json();
         msg.textContent = `完成 (${json.data.date} · 白名单 ${json.data.whitelist_count} · 预案 ${json.data.next_day_plans_created})`;
         await loadOverview();

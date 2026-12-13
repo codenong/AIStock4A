@@ -53,6 +53,8 @@ DEFAULT_SEED_MEMBERS: List[SectorMemberMeta] = [
     SectorMemberMeta(code="sh600938", name="中国海油", sub_sectors=["油气开采与油服"], theme_revenue_ratio=0.90, overseas_revenue_ratio=0.35),
     SectorMemberMeta(code="sh601872", name="招商轮船", sub_sectors=["油运与集运航运"], theme_revenue_ratio=0.80, overseas_revenue_ratio=0.70),
     SectorMemberMeta(code="sh601899", name="紫金矿业", sub_sectors=["黄金与贵金属"], theme_revenue_ratio=0.65, overseas_revenue_ratio=0.45),
+    SectorMemberMeta(code="sh600028", name="中国石化", sub_sectors=["下游化工与航空", "油气开采与油服"], theme_revenue_ratio=0.60, overseas_revenue_ratio=0.25),
+    SectorMemberMeta(code="sh601111", name="中国国航", sub_sectors=["下游化工与航空"], theme_revenue_ratio=0.70, overseas_revenue_ratio=0.30),
     SectorMemberMeta(code="sh600089", name="特变电工", sub_sectors=["特高压与电网变压器", "燃气轮机与发电设备"], theme_revenue_ratio=0.55, overseas_revenue_ratio=0.25),
     SectorMemberMeta(code="sh600406", name="国电南瑞", sub_sectors=["特高压与电网变压器"], theme_revenue_ratio=0.80, overseas_revenue_ratio=0.10),
     SectorMemberMeta(code="sz300308", name="中际旭创", sub_sectors=["光模块与CPO"], theme_revenue_ratio=0.90, overseas_revenue_ratio=0.85),

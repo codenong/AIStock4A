@@ -102,6 +102,7 @@ def run_from_disk(
     dry_run: bool = False,
     debug: bool = False,
     auto_fetch_global: bool = True,
+    force: bool = False,
     quote_provider: Optional[Any] = None,
     llm_client: Optional[Any] = None,
 ) -> Dict[str, Any]:
@@ -129,8 +130,8 @@ def run_from_disk(
     breadth = load_breadth_from_sentiment(root / "raw" / "sentiment.json", date=run_date)
 
     # 2. 自动拉取海外风向标 + Tavily + LLM 推演 (若当日尚未产出 chain_analyses.json)
-    chain_analyses = load_chain_analyses(topdown_dir / "chain_analyses.json")
-    if auto_fetch_global and not chain_analyses:
+    chain_analyses = [] if force else load_chain_analyses(topdown_dir / "chain_analyses.json")
+    if auto_fetch_global and (force or not chain_analyses):
         _, fetched_analyses = run_global_source_pipeline(
             date=run_date,
             quote_provider=quote_provider,
@@ -145,8 +146,8 @@ def run_from_disk(
                     encoding="utf-8",
                 )
 
-    domestic_audits = load_domestic_audits(topdown_dir / "domestic_audits.json")
-    if auto_fetch_global and chain_analyses and not domestic_audits:
+    domestic_audits = [] if force else load_domestic_audits(topdown_dir / "domestic_audits.json")
+    if auto_fetch_global and chain_analyses and (force or not domestic_audits):
         themes = list({a.theme.value for a in chain_analyses})
         domestic_audits = run_domestic_audits_for_themes(
             themes=themes,
@@ -206,6 +207,7 @@ def main(argv: Optional[List[str]] = None) -> Dict[str, Any]:
     parser.add_argument("--total-capital", type=float, default=600_000.0, help="Total simulation capital")
     parser.add_argument("--data-root", default=None, help="Override data root directory")
     parser.add_argument("--debug", action="store_true", help="Print debug diagnostics to stderr")
+    parser.add_argument("--force", action="store_true", help="Force re-fetching global signals and LLM analysis")
     args = parser.parse_args(argv)
 
     payload = run_from_disk(
@@ -214,6 +216,7 @@ def main(argv: Optional[List[str]] = None) -> Dict[str, Any]:
         total_capital=args.total_capital,
         dry_run=args.dry_run,
         debug=args.debug,
+        force=args.force,
     )
     print(json.dumps(payload, ensure_ascii=False))
     return payload

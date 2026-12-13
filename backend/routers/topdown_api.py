@@ -55,6 +55,8 @@ def get_overview_payload(data_root: Optional[Path] = None) -> Dict[str, Any]:
     positions = _read_json(td_dir / "positions.json", [])
     ledger = _read_json(td_dir / "trade_ledger.json", [])
     whitelist = _read_json(td_dir / "strategic_whitelist.json", [])
+    chain_analyses = _read_json(td_dir / "chain_analyses.json", [])
+    domestic_audits = _read_json(td_dir / "domestic_audits.json", [])
 
     # 计算当前全局市场闸门状态
     breadth = load_breadth_from_sentiment(
@@ -78,6 +80,8 @@ def get_overview_payload(data_root: Optional[Path] = None) -> Dict[str, Any]:
                 "reasons": regime_dec.reasons,
             },
             "auto_pool": auto_pool,
+            "chain_analyses": chain_analyses,
+            "domestic_audits": domestic_audits,
             "strategic_whitelist": whitelist,
             "pending_plans": pending_plans,
             "positions": positions,
@@ -95,10 +99,12 @@ def topdown_overview() -> Dict[str, Any]:
 def topdown_run(
     date: Optional[str] = Query(default=None),
     dry_run: int = Query(default=0),
+    force: int = Query(default=0),
 ) -> Dict[str, Any]:
     payload = topdown_daily.run_from_disk(
         date=date,
         data_root=_resolve_data_root(),
         dry_run=bool(dry_run),
+        force=bool(force),
     )
     return {"code": 0, "data": payload}
