@@ -561,6 +561,45 @@ class OpenAICompatibleLLMClient:
             data = json.loads(resp.read().decode("utf-8"))
         return data["choices"][0]["message"]["content"]
 
+    @staticmethod
+    def _clean_json_text(raw: str) -> str:
+        s = (raw or "").strip()
+        if s.startswith("```"):
+            s = re.sub(r"^```(?:json)?\s*", "", s)
+            s = re.sub(r"\s*```$", "", s)
+        # 去除对象或数组末尾多余逗号
+        s = re.sub(r",\s*([}\]])", r"\1", s)
+        return s.strip()
+
+    def chat_and_validate(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        validator: Callable[[str], object],
+        max_retries: int = 2,
+        timeout: int = 45,
+    ):
+        """调用 LLM 并校验输出；遇到偶发 JSON 语法或 Schema 错误时自动清洗并带报错重试。"""
+        last_exc: Optional[Exception] = None
+        last_raw = ""
+        cur_prompt = user_prompt
+        for attempt in range(max_retries + 1):
+            last_raw = self.chat_json(system_prompt, cur_prompt, timeout=timeout)
+            cleaned = self._clean_json_text(last_raw)
+            try:
+                return validator(cleaned)
+            except Exception as exc:
+                last_exc = exc
+                if attempt >= max_retries:
+                    break
+                cur_prompt = (
+                    f"{user_prompt}\n\n"
+                    f"【重要修正】你上一次输出的 JSON 未通过严格解析校验，错误信息：{exc}\n"
+                    f"请严格修复为合法的纯 JSON 对象并完整重新输出："
+                    f"字符串内部禁止出现未转义的英文双引号(\")，中文引号请改用「」或“”，禁止尾随逗号。"
+                )
+        raise last_exc  # type: ignore[misc]
+
 
 def run_global_source_pipeline(
     *,
@@ -597,8 +636,16 @@ def run_global_source_pipeline(
             print(f"[WARN] Tavily 检索 {evt.symbol} 失败（降级为纯异动推演）: {exc}", file=sys.stderr)
         try:
             prompt = build_chain_prompt(evt, snippets)
-            raw_json = llm.chat_json(CHAIN_SYSTEM_PROMPT, prompt)
-            parsed = parse_and_validate_chain_output(raw_json)
+            if hasattr(llm, "chat_and_validate"):
+                parsed = llm.chat_and_validate(
+                    CHAIN_SYSTEM_PROMPT,
+                    prompt,
+                    parse_and_validate_chain_output,
+                    max_retries=2,
+                )
+            else:
+                raw_json = llm.chat_json(CHAIN_SYSTEM_PROMPT, prompt)
+                parsed = parse_and_validate_chain_output(raw_json)
             analyses.append(parsed)
         except Exception as exc:
             print(f"[WARN] 产业链推演 {evt.symbol} 失败: {exc}", file=sys.stderr)
@@ -634,8 +681,18 @@ def run_domestic_audits_for_themes(
                 rumor_items=rumor_items[:8],
                 sector_high_stagnation=False,
             )
-            raw = llm.chat_json(DOMESTIC_AUDIT_SYSTEM_PROMPT, prompt)
-            audits.append(DomesticSentimentAudit.model_validate_json(raw))
+            if hasattr(llm, "chat_and_validate"):
+                audits.append(
+                    llm.chat_and_validate(
+                        DOMESTIC_AUDIT_SYSTEM_PROMPT,
+                        prompt,
+                        DomesticSentimentAudit.model_validate_json,
+                        max_retries=1,
+                    )
+                )
+            else:
+                raw = llm.chat_json(DOMESTIC_AUDIT_SYSTEM_PROMPT, prompt)
+                audits.append(DomesticSentimentAudit.model_validate_json(raw))
         except Exception:
             audits.append(
                 DomesticSentimentAudit(
@@ -694,8 +751,16 @@ def discover_ashare_candidates_via_llm(
 
     user_prompt = json.dumps({"sub_sectors": target_impacts[:max_sub_sectors]}, ensure_ascii=False, indent=2)
     try:
-        raw_json = llm.chat_json(ASHARE_MAPPER_SYSTEM_PROMPT, user_prompt)
-        parsed = json.loads(raw_json)
+        if hasattr(llm, "chat_and_validate"):
+            parsed = llm.chat_and_validate(
+                ASHARE_MAPPER_SYSTEM_PROMPT,
+                user_prompt,
+                json.loads,
+                max_retries=1,
+            )
+        else:
+            raw_json = llm.chat_json(ASHARE_MAPPER_SYSTEM_PROMPT, user_prompt)
+            parsed = json.loads(raw_json)
     except Exception as exc:
         print(f"[WARN] LLM 动态映射 A 股标的失败: {exc}", file=sys.stderr)
         return []
