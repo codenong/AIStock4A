@@ -1,0 +1,219 @@
+"""
+Stage 1A: 全球风向标监测模块 (Global Signals Monitor)
+用于监测海外受监管的真实市场（大宗商品、汇率、美股核心行业ETF、波动率指数），
+捕捉先于新闻与公告的“聪明钱”价格与波动率异动，作为战略白名单的第一触发器。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import Enum
+from statistics import mean, stdev
+from typing import Dict, List, Optional, Protocol
+
+
+class GlobalTheme(str, Enum):
+    ENERGY_OIL = "energy_oil"          # 石油与传统能源
+    POWER_GRID = "power_grid"          # 电力与电网基建
+    AI_RACE = "ai_race"                # AI 竞赛与算力
+    BIOPHARMA_GENE = "biopharma_gene"  # 生物医药与基因研究
+    GEOPOLITICS = "geopolitics"        # 重大地缘政治与风险偏好
+
+
+@dataclass(frozen=True)
+class BenchmarkAsset:
+    symbol: str
+    name: str
+    theme: GlobalTheme
+    asset_type: str  # "commodity" | "fx" | "etf" | "volatility"
+    return_threshold_pct: float = 2.0     # 单日涨跌幅异动阈值 (%)
+    vol_ratio_threshold: float = 1.8      # 成交量较20日均量放大倍数
+    atr_z_threshold: float = 1.8          # 相对近期波动率偏离倍数
+    search_keywords: List[str] = field(default_factory=list)
+
+
+# 核心全球风向标资产池
+DEFAULT_BENCHMARKS: List[BenchmarkAsset] = [
+    BenchmarkAsset(
+        symbol="BZ=F",
+        name="布伦特原油期货",
+        theme=GlobalTheme.ENERGY_OIL,
+        asset_type="commodity",
+        return_threshold_pct=2.5,
+        search_keywords=["Brent crude oil", "OPEC", "Middle East oil supply"],
+    ),
+    BenchmarkAsset(
+        symbol="USDILS=X",
+        name="美元兑以色列谢克尔",
+        theme=GlobalTheme.GEOPOLITICS,
+        asset_type="fx",
+        return_threshold_pct=1.2,
+        vol_ratio_threshold=1.0,  # 外汇现货部分源无成交量，主要看波幅
+        search_keywords=["Israel election", "Netanyahu", "Middle East ceasefire"],
+    ),
+    BenchmarkAsset(
+        symbol="GC=F",
+        name="COMEX黄金期货",
+        theme=GlobalTheme.GEOPOLITICS,
+        asset_type="commodity",
+        return_threshold_pct=1.8,
+        search_keywords=["Gold price geopolitical risk", "Fed rate expectations"],
+    ),
+    BenchmarkAsset(
+        symbol="XLE",
+        name="美股能源ETF",
+        theme=GlobalTheme.ENERGY_OIL,
+        asset_type="etf",
+        return_threshold_pct=2.0,
+        search_keywords=["US energy stocks", "oil gas capex"],
+    ),
+    BenchmarkAsset(
+        symbol="XLU",
+        name="美股公用事业/电力ETF",
+        theme=GlobalTheme.POWER_GRID,
+        asset_type="etf",
+        return_threshold_pct=1.8,
+        search_keywords=["AI datacenter power demand", "US grid transformer shortage"],
+    ),
+    BenchmarkAsset(
+        symbol="SMH",
+        name="美股半导体ETF",
+        theme=GlobalTheme.AI_RACE,
+        asset_type="etf",
+        return_threshold_pct=2.5,
+        search_keywords=["NVIDIA AI chip", "hyperscaler AI capex", "semiconductor export"],
+    ),
+    BenchmarkAsset(
+        symbol="XBI",
+        name="美股生物科技ETF",
+        theme=GlobalTheme.BIOPHARMA_GENE,
+        asset_type="etf",
+        return_threshold_pct=2.5,
+        search_keywords=["FDA approval", "gene therapy breakthrough", "biotech phase 3"],
+    ),
+    BenchmarkAsset(
+        symbol="^VIX",
+        name="CBOE恐慌指数",
+        theme=GlobalTheme.GEOPOLITICS,
+        asset_type="volatility",
+        return_threshold_pct=10.0,
+        vol_ratio_threshold=1.0,
+        search_keywords=["VIX spike", "global market risk-off"],
+    ),
+]
+
+
+@dataclass
+class DailyBar:
+    date: str
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: float = 0.0
+
+
+@dataclass
+class GlobalTriggerEvent:
+    symbol: str
+    name: str
+    theme: GlobalTheme
+    date: str
+    close: float
+    daily_return_pct: float
+    range_vs_atr: float
+    vol_ratio: float
+    direction: str  # "UP" | "DOWN"
+    trigger_reasons: List[str]
+    strength_score: float  # 0 ~ 100
+    suggested_queries: List[str]
+
+
+class MarketQuoteProvider(Protocol):
+    def fetch_recent_bars(self, symbol: str, lookback: int = 25) -> List[DailyBar]:
+        ...
+
+
+class SignalAnomalyDetector:
+    """
+    基于价格涨跌幅、日内振幅与近期波动率(ATR近似)、成交量异动，
+    识别海外风向标的先行异动信号。
+    """
+
+    def __init__(self, benchmarks: Optional[List[BenchmarkAsset]] = None) -> None:
+        self.benchmarks = benchmarks or DEFAULT_BENCHMARKS
+
+    def evaluate_asset(
+        self, asset: BenchmarkAsset, bars: List[DailyBar]
+    ) -> Optional[GlobalTriggerEvent]:
+        if len(bars) < 6:
+            return None
+
+        latest = bars[-1]
+        prev = bars[-2]
+        if prev.close <= 0:
+            return None
+
+        daily_ret_pct = (latest.close - prev.close) / prev.close * 100.0
+        history = bars[:-1][-20:]
+
+        # 计算历史日内振幅比例 (True Range 近似)
+        hist_ranges = [
+            max(b.high - b.low, abs(b.high - b.open), abs(b.low - b.open)) / b.close
+            for b in history
+            if b.close > 0
+        ]
+        avg_range = mean(hist_ranges) if hist_ranges else 0.01
+        latest_range = (
+            max(latest.high - latest.low, abs(latest.high - prev.close), abs(latest.low - prev.close))
+            / prev.close
+        )
+        range_vs_atr = latest_range / avg_range if avg_range > 0 else 1.0
+
+        # 计算成交量放大倍数
+        hist_vols = [b.volume for b in history if b.volume > 0]
+        avg_vol = mean(hist_vols) if hist_vols else 0.0
+        vol_ratio = (latest.volume / avg_vol) if (avg_vol > 0 and latest.volume > 0) else 1.0
+
+        reasons: List[str] = []
+        if abs(daily_ret_pct) >= asset.return_threshold_pct:
+            reasons.append(f"单日涨跌幅 {daily_ret_pct:+.2f}% 超过阈值 ±{asset.return_threshold_pct}%")
+        if range_vs_atr >= asset.atr_z_threshold:
+            reasons.append(f"日内波幅达近期均值的 {range_vs_atr:.2f} 倍")
+        if asset.vol_ratio_threshold > 1.0 and vol_ratio >= asset.vol_ratio_threshold:
+            reasons.append(f"成交量达20日均量的 {vol_ratio:.2f} 倍")
+
+        if not reasons:
+            return None
+
+        # 综合异动强度评分 (0~100)
+        ret_score = min(abs(daily_ret_pct) / max(asset.return_threshold_pct, 0.5) * 40.0, 50.0)
+        atr_score = min(range_vs_atr / max(asset.atr_z_threshold, 1.0) * 25.0, 30.0)
+        vol_score = min((vol_ratio - 1.0) * 15.0, 20.0) if vol_ratio > 1.0 else 0.0
+        strength = round(min(ret_score + atr_score + vol_score, 100.0), 1)
+
+        return GlobalTriggerEvent(
+            symbol=asset.symbol,
+            name=asset.name,
+            theme=asset.theme,
+            date=latest.date,
+            close=latest.close,
+            daily_return_pct=round(daily_ret_pct, 2),
+            range_vs_atr=round(range_vs_atr, 2),
+            vol_ratio=round(vol_ratio, 2),
+            direction="UP" if daily_ret_pct >= 0 else "DOWN",
+            trigger_reasons=reasons,
+            strength_score=strength,
+            suggested_queries=list(asset.search_keywords),
+        )
+
+    def scan_all(self, provider: MarketQuoteProvider) -> List[GlobalTriggerEvent]:
+        events: List[GlobalTriggerEvent] = []
+        for asset in self.benchmarks:
+            bars = provider.fetch_recent_bars(asset.symbol)
+            evt = self.evaluate_asset(asset, bars)
+            if evt is not None:
+                events.append(evt)
+        events.sort(key=lambda e: e.strength_score, reverse=True)
+        return events
