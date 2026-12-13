@@ -175,12 +175,14 @@
       const cats = (item.catalysts || []).join("；") || "暂无";
       const fals = (item.falsification_signals || []).join("；") || "暂无";
       return `
-        <div class="item-card ${defaultOpen ? 'open' : ''}" onclick="this.classList.toggle('open')">
-          <div class="item-head">
-            <span class="item-title">${item.name} (${item.code})</span>
-            <div>${bn} ${prot} <span class="badge badge-blue">${item.weinstein_stage_label || ('阶段'+item.weinstein_stage)}</span></div>
+        <div class="item-card ${defaultOpen ? 'open' : ''}">
+          <div class="item-summary" style="cursor:pointer;" onclick="this.parentElement.classList.toggle('open')">
+            <div class="item-head">
+              <span class="item-title">${item.name} (${item.code})</span>
+              <div>${bn} ${prot} <span class="badge badge-blue">${item.weinstein_stage_label || ('阶段'+item.weinstein_stage)}</span></div>
+            </div>
+            <div class="item-meta">主线: ${item.theme} · 环节: ${item.sub_sector} · 周期: ${item.horizon_tier} · ${item.current_info}</div>
           </div>
-          <div class="item-meta">主线: ${item.theme} · 环节: ${item.sub_sector} · 周期: ${item.horizon_tier} · ${item.current_info}</div>
           <div class="item-detail">
             <div><strong>大背景逻辑：</strong>${item.background_summary}</div>
             <div style="margin-top:4px;"><strong>待触发催化：</strong>${cats}</div>
