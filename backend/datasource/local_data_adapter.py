@@ -66,13 +66,23 @@ def load_bars_and_snapshots_from_klines(
     names_by_code: Optional[Dict[str, str]] = None,
     stages_by_code: Optional[Dict[str, int]] = None,
 ) -> Tuple[str, Dict[str, MarketBar], Dict[str, DomesticStockSnapshot]]:
-    """
-    从 data/raw/klines.json 解析每只股票的 MarketBar 与 DomesticStockSnapshot。
-    兼容两种 K 线条目格式：
-    - dict: {"date": ..., "open": ..., "close": ..., "high": ..., "low": ..., "volume": ...}
-    - list: [date, open, close, high, low, volume] (腾讯原始顺序)
-    """
+    """从 data/raw/klines.json 解析每只股票的 MarketBar 与 DomesticStockSnapshot。"""
     raw = _read_json(klines_path, {})
+    return parse_bars_and_snapshots_from_dict(
+        raw,
+        target_date=target_date,
+        names_by_code=names_by_code,
+        stages_by_code=stages_by_code,
+    )
+
+
+def parse_bars_and_snapshots_from_dict(
+    raw: Dict[str, object],
+    target_date: Optional[str] = None,
+    names_by_code: Optional[Dict[str, str]] = None,
+    stages_by_code: Optional[Dict[str, int]] = None,
+) -> Tuple[str, Dict[str, MarketBar], Dict[str, DomesticStockSnapshot]]:
+    """从内存 K 线字典解析每只股票的 MarketBar 与 DomesticStockSnapshot。"""
     names = names_by_code or {}
     stages = stages_by_code or {}
 

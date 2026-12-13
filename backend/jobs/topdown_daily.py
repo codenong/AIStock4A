@@ -19,18 +19,19 @@ from contracts.chain_contract import ChainAnalysisOutput
 from contracts.domestic_sentiment import DomesticSentimentAudit
 from datasource.env_loader import load_dotenv_safe
 from datasource.global_market_fetcher import (
-    DEFAULT_SEED_MEMBERS,
+    discover_ashare_candidates_via_llm,
     run_domestic_audits_for_themes,
     run_global_source_pipeline,
+    verify_and_enrich_dynamic_candidates,
 )
 from datasource.local_data_adapter import (
-    load_bars_and_snapshots_from_klines,
     load_breadth_from_sentiment,
     load_chain_analyses,
     load_domestic_audits,
     load_universe,
+    parse_bars_and_snapshots_from_dict,
 )
-from engines.auto_universe import AutoPoolManager, build_auto_universe_from_sectors
+from engines.auto_universe import AutoPoolManager, SectorMemberMeta
 from engines.chain_mapper import StockProfile
 from engines.domestic_resonance import DomesticStockSnapshot
 from engines.execution_engine import MarketBar
@@ -112,24 +113,14 @@ def run_from_disk(
     topdown_dir = root / "topdown"
     topdown_dir.mkdir(parents=True, exist_ok=True)
 
-    # 1. 自动构建候选池：若无手工 universe.json，则结合种子映射池与 klines.json 自动生成
-    universe = load_universe(topdown_dir / "universe.json")
     klines_path = root / "raw" / "klines.json"
     klines_raw = json.loads(klines_path.read_text(encoding="utf-8")) if klines_path.exists() else {}
-    if not universe:
-        universe = build_auto_universe_from_sectors(DEFAULT_SEED_MEMBERS, klines_raw)
-    names_by_code = {u.code: u.name for u in universe}
-
-    resolved_date, bars_by_code, snaps_by_code = load_bars_and_snapshots_from_klines(
-        klines_path,
-        target_date=date,
-        names_by_code=names_by_code,
-    )
+    resolved_date_probe, _, _ = parse_bars_and_snapshots_from_dict(klines_raw, target_date=date)
     breadth_probe = load_breadth_from_sentiment(root / "raw" / "sentiment.json", date="")
-    run_date = date or resolved_date or breadth_probe.date or datetime.now().strftime("%Y-%m-%d")
+    run_date = date or resolved_date_probe or breadth_probe.date or datetime.now().strftime("%Y-%m-%d")
     breadth = load_breadth_from_sentiment(root / "raw" / "sentiment.json", date=run_date)
 
-    # 2. 自动拉取海外风向标 + Tavily + LLM 推演 (若当日尚未产出 chain_analyses.json)
+    # 1. 自动拉取海外风向标 + Tavily + LLM 推演 (若当日尚未产出 chain_analyses.json 或 --force)
     chain_analyses = [] if force else load_chain_analyses(topdown_dir / "chain_analyses.json")
     if auto_fetch_global and (force or not chain_analyses):
         _, fetched_analyses = run_global_source_pipeline(
@@ -145,6 +136,39 @@ def run_from_disk(
                     json.dumps([a.model_dump(mode="json") for a in chain_analyses], ensure_ascii=False, indent=2),
                     encoding="utf-8",
                 )
+
+    # 2. 构建候选池：优先读取手工 universe.json；否则由 LLM 动态映射A股标的 + 本地/在线K线实测校验
+    universe = load_universe(topdown_dir / "universe.json")
+    enriched_klines = dict(klines_raw)
+    if not universe and chain_analyses:
+        dyn_path = topdown_dir / "dynamic_candidates.json"
+        candidates: List[SectorMemberMeta] = []
+        if not force and dyn_path.exists():
+            try:
+                candidates = [SectorMemberMeta(**item) for item in json.loads(dyn_path.read_text(encoding="utf-8"))]
+            except Exception:
+                candidates = []
+        if auto_fetch_global and (force or not candidates):
+            candidates = discover_ashare_candidates_via_llm(chain_analyses, llm_client=llm_client)
+            if candidates and not dry_run:
+                dyn_path.write_text(
+                    json.dumps([asdict(c) for c in candidates], ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+        if candidates:
+            universe, enriched_klines = verify_and_enrich_dynamic_candidates(
+                candidates,
+                klines_raw,
+                fetch_missing=auto_fetch_global,
+                debug=debug,
+            )
+
+    names_by_code = {u.code: u.name for u in universe}
+    _, bars_by_code, snaps_by_code = parse_bars_and_snapshots_from_dict(
+        enriched_klines,
+        target_date=date,
+        names_by_code=names_by_code,
+    )
 
     domestic_audits = [] if force else load_domestic_audits(topdown_dir / "domestic_audits.json")
     if auto_fetch_global and chain_analyses and (force or not domestic_audits):

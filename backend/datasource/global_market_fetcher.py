@@ -47,22 +47,25 @@ from datasource.global_signals import (
 from engines.auto_universe import SectorMemberMeta
 
 
-# 内置五大全球主线核心映射种子池（代码兼容 sh/sz 前缀与纯数字，自动匹配 klines.json）
-DEFAULT_SEED_MEMBERS: List[SectorMemberMeta] = [
-    SectorMemberMeta(code="sh601857", name="中国石油", sub_sectors=["油气开采与油服"], theme_revenue_ratio=0.75, overseas_revenue_ratio=0.30),
-    SectorMemberMeta(code="sh600938", name="中国海油", sub_sectors=["油气开采与油服"], theme_revenue_ratio=0.90, overseas_revenue_ratio=0.35),
-    SectorMemberMeta(code="sh601872", name="招商轮船", sub_sectors=["油运与集运航运"], theme_revenue_ratio=0.80, overseas_revenue_ratio=0.70),
-    SectorMemberMeta(code="sh601899", name="紫金矿业", sub_sectors=["黄金与贵金属"], theme_revenue_ratio=0.65, overseas_revenue_ratio=0.45),
-    SectorMemberMeta(code="sh600028", name="中国石化", sub_sectors=["下游化工与航空", "油气开采与油服"], theme_revenue_ratio=0.60, overseas_revenue_ratio=0.25),
-    SectorMemberMeta(code="sh601111", name="中国国航", sub_sectors=["下游化工与航空"], theme_revenue_ratio=0.70, overseas_revenue_ratio=0.30),
-    SectorMemberMeta(code="sh600089", name="特变电工", sub_sectors=["特高压与电网变压器", "燃气轮机与发电设备"], theme_revenue_ratio=0.55, overseas_revenue_ratio=0.25),
-    SectorMemberMeta(code="sh600406", name="国电南瑞", sub_sectors=["特高压与电网变压器"], theme_revenue_ratio=0.80, overseas_revenue_ratio=0.10),
-    SectorMemberMeta(code="sz300308", name="中际旭创", sub_sectors=["光模块与CPO"], theme_revenue_ratio=0.90, overseas_revenue_ratio=0.85),
-    SectorMemberMeta(code="sz300502", name="新易盛", sub_sectors=["光模块与CPO"], theme_revenue_ratio=0.92, overseas_revenue_ratio=0.80),
-    SectorMemberMeta(code="sh688981", name="中芯国际", sub_sectors=["先进制程半导体设备"], theme_revenue_ratio=0.85, overseas_revenue_ratio=0.20),
-    SectorMemberMeta(code="sh603259", name="药明康德", sub_sectors=["CXO与创新药出海"], theme_revenue_ratio=0.95, overseas_revenue_ratio=0.80),
-    SectorMemberMeta(code="sh688271", name="联影医疗", sub_sectors=["基因编辑与精准医疗"], theme_revenue_ratio=0.85, overseas_revenue_ratio=0.20),
-]
+# Stage 16: 不再使用写死的固定股票列表，默认空列表仅保留接口兼容；实际候选由 LLM 动态映射 + 本地/腾讯行情实测校验生成
+DEFAULT_SEED_MEMBERS: List[SectorMemberMeta] = []
+
+ASHARE_MAPPER_SYSTEM_PROMPT = """你是严谨的A股产业链投研专家。
+根据输入的【利多/分化】产业链细分环节列表，为每个细分环节挑选 2~3 只最具代表性、主业纯度高的A股上市公司。
+必须严格输出 JSON 对象，格式如下：
+{
+  "candidates": [
+    {
+      "code": "6位数字代码或带sh/sz/bj前缀，如 600028",
+      "name": "股票简称",
+      "sub_sector": "必须与输入的 sub_sector 完全一致",
+      "theme_revenue_ratio": 0.65,
+      "overseas_revenue_ratio": 0.20,
+      "reason": "一句简短的主业映射逻辑"
+    }
+  ]
+}
+禁止虚构股票代码，禁止输出港股/美股代码，禁止输出 ST 股。"""
 
 TENCENT_US_SYMBOLS: Dict[str, str] = {
     "XLE": "usXLE",
@@ -644,3 +647,136 @@ def run_domestic_audits_for_themes(
                 )
             )
     return audits
+
+
+def normalize_ashare_code(raw_code: str) -> Optional[str]:
+    """校验并标准化A股代码为 sh/sz/bj + 6位数字；非合法A股代码返回 None。"""
+    s = (raw_code or "").strip().lower()
+    if s.startswith(("sh", "sz", "bj")) and len(s) == 8 and s[2:].isdigit():
+        digits = s[2:]
+        return s
+    if len(s) == 6 and s.isdigit():
+        if s.startswith(("60", "68")):
+            return f"sh{s}"
+        if s.startswith(("00", "30")):
+            return f"sz{s}"
+        if s.startswith(("43", "83", "87", "92")):
+            return f"bj{s}"
+    return None
+
+
+def discover_ashare_candidates_via_llm(
+    chain_analyses: List[ChainAnalysisOutput],
+    llm_client: Optional[OpenAICompatibleLLMClient] = None,
+    max_sub_sectors: int = 8,
+) -> List[SectorMemberMeta]:
+    """根据 AI 产业链推演出的利多/分化环节，由 LLM 动态映射 A 股核心标的。"""
+    llm = llm_client or OpenAICompatibleLLMClient()
+    if not llm.available or not chain_analyses:
+        return []
+
+    target_impacts = []
+    seen_subs = set()
+    for a in chain_analyses:
+        for imp in a.chain_impacts:
+            if imp.direction in ("利多", "分化") and imp.sub_sector not in seen_subs:
+                seen_subs.add(imp.sub_sector)
+                target_impacts.append(
+                    {
+                        "theme": a.theme.value,
+                        "sub_sector": imp.sub_sector,
+                        "direction": imp.direction,
+                        "mechanism": imp.mechanism,
+                    }
+                )
+    if not target_impacts:
+        return []
+
+    user_prompt = json.dumps({"sub_sectors": target_impacts[:max_sub_sectors]}, ensure_ascii=False, indent=2)
+    try:
+        raw_json = llm.chat_json(ASHARE_MAPPER_SYSTEM_PROMPT, user_prompt)
+        parsed = json.loads(raw_json)
+    except Exception as exc:
+        print(f"[WARN] LLM 动态映射 A 股标的失败: {exc}", file=sys.stderr)
+        return []
+
+    by_code: Dict[str, SectorMemberMeta] = {}
+    for row in parsed.get("candidates") or []:
+        if not isinstance(row, dict):
+            continue
+        norm_code = normalize_ashare_code(str(row.get("code") or ""))
+        name = str(row.get("name") or "").strip()
+        sub = str(row.get("sub_sector") or "").strip()
+        if not norm_code or not name or not sub or "ST" in name.upper():
+            continue
+        theme_ratio = max(0.0, min(1.0, float(row.get("theme_revenue_ratio") or 0.5)))
+        overseas_ratio = max(0.0, min(1.0, float(row.get("overseas_revenue_ratio") or 0.0)))
+        if norm_code in by_code:
+            if sub not in by_code[norm_code].sub_sectors:
+                by_code[norm_code].sub_sectors.append(sub)
+        else:
+            by_code[norm_code] = SectorMemberMeta(
+                code=norm_code,
+                name=name,
+                sub_sectors=[sub],
+                theme_revenue_ratio=theme_ratio,
+                overseas_revenue_ratio=overseas_ratio,
+                is_st=("ST" in name.upper()),
+            )
+    return list(by_code.values())
+
+
+def fetch_ashare_kline_tencent(code: str, lookback: int = 40) -> List[list]:
+    """直连腾讯财经拉取单个A股的真实日线 [date, open, close, high, low, volume(手)]。"""
+    norm = normalize_ashare_code(code)
+    if not norm:
+        return []
+    url = f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={norm},day,,,{lookback},qfq"
+    opener = _build_direct_opener()
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    try:
+        with opener.open(req, timeout=8) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+        sym_obj = (data.get("data") or {}).get(norm) or {}
+        rows = sym_obj.get("qfqday") or sym_obj.get("day") or []
+        return [r for r in rows if isinstance(r, list) and len(r) >= 6]
+    except Exception:
+        return []
+
+
+def verify_and_enrich_dynamic_candidates(
+    candidates: List[SectorMemberMeta],
+    klines_raw: Dict[str, object],
+    *,
+    fetch_missing: bool = True,
+    kline_fetcher: Optional[Callable[[str], List[list]]] = None,
+    debug: bool = False,
+) -> Tuple[List["StockProfile"], Dict[str, object]]:
+    """
+    对 LLM 映射的动态候选股进行本地/在线真实K线校验：
+    - 本地 klines.json 已有则直接复用；
+    - 本地缺失且 fetch_missing=True 时，直连腾讯财经补拉近40日真实A股K线并校验流动性与停牌状态。
+    """
+    from engines.auto_universe import build_auto_universe_from_sectors
+
+    enriched: Dict[str, object] = dict(klines_raw)
+    fetcher = kline_fetcher or fetch_ashare_kline_tencent
+    fetched_cnt = 0
+
+    for c in candidates:
+        bare = c.code[2:] if len(c.code) > 2 else c.code
+        has_local = bool(enriched.get(c.code) or enriched.get(bare))
+        if not has_local and fetch_missing:
+            rows = fetcher(c.code)
+            if len(rows) >= 2:
+                enriched[c.code] = rows
+                fetched_cnt += 1
+
+    if debug and candidates:
+        print(
+            f"[DEBUG] 动态选股校验完成: 候选 {len(candidates)} 只, 腾讯补拉K线 {fetched_cnt} 只",
+            file=sys.stderr,
+        )
+
+    universe = build_auto_universe_from_sectors(candidates, enriched)
+    return universe, enriched

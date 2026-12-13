@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
 
 from contracts.chain_contract import ChainAnalysisOutput
-from datasource.global_market_fetcher import DEFAULT_SEED_MEMBERS
+from engines.auto_universe import SectorMemberMeta
 from engines.auto_universe import AutoPoolManager, build_auto_universe_from_sectors
 from routers.topdown_api import get_overview_payload
 
@@ -41,7 +41,7 @@ def test_overview_includes_chain_and_watchlist_fallback():
         }]
         (td / "chain_analyses.json").write_text(json.dumps(sample_chain, ensure_ascii=False), encoding="utf-8")
 
-        universe = build_auto_universe_from_sectors(DEFAULT_SEED_MEMBERS, {})
+        universe = build_auto_universe_from_sectors([SectorMemberMeta(code="sh601899", name="紫金矿业", sub_sectors=["黄金与贵金属"], theme_revenue_ratio=0.7)], {})
         analyses = [ChainAnalysisOutput.model_validate(c) for c in sample_chain]
         mgr = AutoPoolManager()
         snap = mgr.refresh_pool(
