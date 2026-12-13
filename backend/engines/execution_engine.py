@@ -90,12 +90,17 @@ class ExecutionReport:
 
 
 def calc_limit_prices(code: str, prev_close: float, is_st: bool = False) -> Tuple[float, float]:
-    """根据 A 股板块规则计算涨停价与跌停价（精确到分）。"""
+    """根据 A 股板块规则计算涨停价与跌停价（精确到分，兼容 sh/sz/bj 前缀）。"""
+    pure = code.lower()
+    for pfx in ("sh", "sz", "bj"):
+        if pure.startswith(pfx):
+            pure = pure[len(pfx):]
+            break
     if is_st:
         pct = 0.05
-    elif code.startswith(("300", "301", "688", "689")):
+    elif pure.startswith(("300", "301", "688", "689")):
         pct = 0.20
-    elif code.startswith(("8", "4", "92")):
+    elif pure.startswith(("8", "4", "92")):
         pct = 0.30
     else:
         pct = 0.10

@@ -81,6 +81,8 @@ def load_bars_and_snapshots_from_klines(
     resolved_date = target_date or ""
 
     for code, series in raw.items():
+        if isinstance(series, dict):
+            series = series.get("nodes") or series.get("bars") or series.get("klines") or []
         if not isinstance(series, list) or len(series) < 2:
             continue
 

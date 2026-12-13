@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
@@ -92,6 +93,7 @@ def run_from_disk(
     data_root: Optional[Path] = None,
     total_capital: float = 600_000.0,
     dry_run: bool = False,
+    debug: bool = False,
 ) -> Dict[str, Any]:
     """从 backend/data/ 目录读取落盘数据并执行全链路引擎。"""
     root = data_root or DEFAULT_DATA_ROOT
@@ -105,11 +107,20 @@ def run_from_disk(
         target_date=date,
         names_by_code=names_by_code,
     )
-    run_date = date or resolved_date or datetime.now().strftime("%Y-%m-%d")
+    breadth_probe = load_breadth_from_sentiment(root / "raw" / "sentiment.json", date="")
+    run_date = date or resolved_date or breadth_probe.date or datetime.now().strftime("%Y-%m-%d")
 
     breadth = load_breadth_from_sentiment(root / "raw" / "sentiment.json", date=run_date)
     chain_analyses = load_chain_analyses(topdown_dir / "chain_analyses.json")
     domestic_audits = load_domestic_audits(topdown_dir / "domestic_audits.json")
+
+    if debug:
+        print(
+            f"[DEBUG] data_root={root} | run_date={run_date} | sentiment_up={breadth.up_count} "
+            f"| klines_bars={len(bars_by_code)} | universe={len(universe)} "
+            f"| chain_analyses={len(chain_analyses)} | domestic_audits={len(domestic_audits)}",
+            file=sys.stderr,
+        )
 
     summary = run(
         date=run_date,
@@ -132,6 +143,7 @@ def main(argv: Optional[List[str]] = None) -> Dict[str, Any]:
     parser.add_argument("--dry-run", action="store_true", help="Preview without persisting state")
     parser.add_argument("--total-capital", type=float, default=600_000.0, help="Total simulation capital")
     parser.add_argument("--data-root", default=None, help="Override data root directory")
+    parser.add_argument("--debug", action="store_true", help="Print debug diagnostics to stderr")
     args = parser.parse_args(argv)
 
     payload = run_from_disk(
@@ -139,6 +151,7 @@ def main(argv: Optional[List[str]] = None) -> Dict[str, Any]:
         data_root=Path(args.data_root) if args.data_root else None,
         total_capital=args.total_capital,
         dry_run=args.dry_run,
+        debug=args.debug,
     )
     print(json.dumps(payload, ensure_ascii=False))
     return payload
