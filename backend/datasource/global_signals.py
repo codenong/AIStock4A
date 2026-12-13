@@ -217,3 +217,94 @@ class SignalAnomalyDetector:
                 events.append(evt)
         events.sort(key=lambda e: e.strength_score, reverse=True)
         return events
+
+
+# ---------------- Stage 7: 海外权威源 Tavily 分流检索 ----------------
+
+import json
+import os
+import urllib.request
+
+THEME_AUTHORITY_DOMAINS: Dict[GlobalTheme, List[str]] = {
+    GlobalTheme.ENERGY_OIL: ["reuters.com", "eia.gov", "oilprice.com", "opec.org", "ft.com"],
+    GlobalTheme.POWER_GRID: ["reuters.com", "datacenterdynamics.com", "energy.gov", "ft.com"],
+    GlobalTheme.AI_RACE: ["reuters.com", "apnews.com", "semianalysis.com", "bis.gov", "ft.com"],
+    GlobalTheme.BIOPHARMA_GENE: ["fda.gov", "clinicaltrials.gov", "fiercebiotech.com", "reuters.com"],
+    GlobalTheme.GEOPOLITICS: ["reuters.com", "apnews.com", "ft.com", "bloomberg.com"],
+}
+
+
+def build_tavily_global_payload(
+    query: str,
+    theme: Optional[GlobalTheme] = None,
+    override_domains: Optional[List[str]] = None,
+) -> Dict[str, object]:
+    """构造海外权威源专用 Tavily 请求体（与原版 fetch_news.py 的 zh-cn 完全隔离）。"""
+    domains_raw = os.getenv("GLOBAL_TAVILY_INCLUDE_DOMAINS", "").strip()
+    env_domains = [d.strip() for d in domains_raw.split(",") if d.strip()]
+
+    if override_domains is not None:
+        include_domains = override_domains
+    elif env_domains:
+        include_domains = env_domains
+    elif theme is not None and theme in THEME_AUTHORITY_DOMAINS:
+        include_domains = THEME_AUTHORITY_DOMAINS[theme]
+    else:
+        include_domains = []
+
+    body: Dict[str, object] = {
+        "api_key": os.getenv("SEARCH_API_KEY", "").strip(),
+        "query": query,
+        "topic": "news",
+        "time_range": os.getenv("GLOBAL_TAVILY_TIME_RANGE", "day").strip() or "day",
+        "max_results": int(os.getenv("GLOBAL_TAVILY_MAX_RESULTS", "5")),
+        "include_raw_content": False,
+    }
+    lang = os.getenv("GLOBAL_TAVILY_LANGUAGE", "en").strip()
+    if lang:
+        body["language"] = lang
+    if include_domains:
+        body["include_domains"] = include_domains
+    return body
+
+
+def search_global_news(
+    query: str,
+    theme: Optional[GlobalTheme] = None,
+    override_domains: Optional[List[str]] = None,
+    timeout: int = 15,
+) -> List[str]:
+    """调用 Tavily 检索海外权威源新闻摘要；未配置 SEARCH_API_KEY 时安全返回空列表。"""
+    api_key = os.getenv("SEARCH_API_KEY", "").strip()
+    if not api_key:
+        return []
+
+    payload = build_tavily_global_payload(
+        query=query,
+        theme=theme,
+        override_domains=override_domains,
+    )
+    req = urllib.request.Request(
+        "https://api.tavily.com/search",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+
+    return [
+        f"[{item.get('url', '')}] {item.get('title', '')}: {item.get('content', '')}"
+        for item in data.get("results", [])
+    ]
+
+
+def fetch_trigger_news(trigger: GlobalTriggerEvent, max_queries: int = 2) -> List[str]:
+    """针对风向标异动事件，按建议关键词自动检索海外权威源摘要。"""
+    snippets: List[str] = []
+    for q in trigger.suggested_queries[:max_queries]:
+        snippets.extend(search_global_news(q, theme=trigger.theme))
+    return snippets
