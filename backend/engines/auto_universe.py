@@ -1,0 +1,269 @@
+"""
+Stage 8: 全自动选股入池、持仓保护剔除与多级背景视图管理器 (Auto Pool Manager)
+彻底摆脱手工维护 universe.json：
+1. 自动选入：根据 AI 产业链细分环节，从全市场/板块成分股与 K 线自动提取合规标的。
+2. 自动剔除（持仓保护）：逻辑失效或掉出白名单的标的自动剔除；但当前有持仓的标的强制保留直到清仓。
+3. 多级分类：按背景周期 (short/mid/long) 与关注状态 (WAITING_TRIGGER 重点等待触发 / ACTIVE_POSITION / WATCHLIST) 组织，
+   每条记录携带完整背景逻辑、当前最新信息与所处温斯坦阶段，供列表直接展示。
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass, field
+from enum import Enum
+from pathlib import Path
+from statistics import mean
+from typing import Dict, List, Optional, Set
+
+from contracts.chain_contract import ChainAnalysisOutput
+from engines.chain_mapper import ChainWhitelistMapper, StockProfile, StrategicWhitelistItem, WhitelistFilterConfig
+from engines.domestic_resonance import DomesticStockSnapshot
+from engines.execution_engine import PositionState
+
+
+class FocusStatus(str, Enum):
+    WAITING_TRIGGER = "WAITING_TRIGGER"  # 重点关注：大背景确立，等待事件催化或盘口突破触发
+    ACTIVE_POSITION = "ACTIVE_POSITION"  # 持仓中（受保护，绝不自动剔除）
+    WATCHLIST = "WATCHLIST"              # 常规列表：保留背景、当前信息与阶段供随时查阅
+
+
+STAGE_LABELS = {
+    1: "第1阶段(筑底潜伏)",
+    2: "第2阶段(上升趋势)",
+    3: "第3阶段(高位滞涨)",
+    4: "第4阶段(下跌趋势)",
+}
+
+
+@dataclass
+class SectorMemberMeta:
+    code: str
+    name: str
+    sub_sectors: List[str]
+    theme_revenue_ratio: float = 0.50     # 若未接财报库，可默认给板块核心成分股 0.50
+    overseas_revenue_ratio: float = 0.0
+    is_st: bool = False
+
+
+@dataclass
+class PoolEntry:
+    code: str
+    name: str
+    horizon_tier: str            # "short" | "mid" | "long"
+    focus_status: str            # WAITING_TRIGGER / ACTIVE_POSITION / WATCHLIST
+    has_position: bool
+    removal_blocked_by_position: bool
+    theme: str
+    sub_sector: str
+    background_summary: str      # 大背景逻辑说明
+    current_info: str            # 当前最新信息（量价异动/催化/盈亏/风险提示）
+    weinstein_stage: int
+    weinstein_stage_label: str
+    is_bottleneck: bool
+    purity_score: float
+    catalysts: List[str] = field(default_factory=list)
+    falsification_signals: List[str] = field(default_factory=list)
+    updated_at: str = ""
+
+
+@dataclass
+class AutoPoolSnapshot:
+    date: str
+    focus_waiting: List[PoolEntry] = field(default_factory=list)
+    held_protected: List[PoolEntry] = field(default_factory=list)
+    watchlist_by_horizon: Dict[str, List[PoolEntry]] = field(
+        default_factory=lambda: {"short": [], "mid": [], "long": []}
+    )
+    auto_removed_codes: List[str] = field(default_factory=list)
+
+
+def build_auto_universe_from_sectors(
+    sector_members: List[SectorMemberMeta],
+    klines_raw: Dict[str, list],
+) -> List[StockProfile]:
+    """
+    自动从板块成分股与 klines.json 构建 StockProfile 候选池，
+    自动计算近20日均成交额并标记停牌/ST，无需人工维护 universe.json。
+    """
+    profiles: List[StockProfile] = []
+    for m in sector_members:
+        series = klines_raw.get(m.code, [])
+        avg_turn_wan = 0.0
+        is_susp = True
+        if isinstance(series, list) and len(series) >= 1:
+            recent = series[-20:]
+            turnovers = []
+            for row in recent:
+                if isinstance(row, dict):
+                    c = float(row.get("close", 0.0) or 0.0)
+                    v = float(row.get("volume", 0.0) or 0.0)
+                elif isinstance(row, (list, tuple)) and len(row) >= 6:
+                    c = float(row[2] or 0.0)
+                    v = float(row[5] or 0.0)
+                else:
+                    continue
+                if v > 0 and c > 0:
+                    # A股 volume 常见为股或手，若外部未直接给成交额，按股*价/1e4估算（保守兜底）
+                    turnovers.append(c * v / 10000.0)
+            if turnovers:
+                avg_turn_wan = round(mean(turnovers), 1)
+                is_susp = False
+
+        profiles.append(
+            StockProfile(
+                code=m.code,
+                name=m.name,
+                sub_sectors=m.sub_sectors,
+                is_st=m.is_st or ("ST" in m.name.upper()),
+                is_suspended=is_susp,
+                avg_turnover_20d_wan=avg_turn_wan,
+                theme_revenue_ratio=m.theme_revenue_ratio,
+                overseas_revenue_ratio=m.overseas_revenue_ratio,
+            )
+        )
+    return profiles
+
+
+class AutoPoolManager:
+    """自动选入、自动剔除（持仓保护）与短/中/长 + 等待触发分级管理器。"""
+
+    def __init__(self, filter_config: Optional[WhitelistFilterConfig] = None) -> None:
+        self.filter_config = filter_config or WhitelistFilterConfig()
+
+    def refresh_pool(
+        self,
+        *,
+        date: str,
+        previous_entries: List[PoolEntry],
+        positions: List[PositionState],
+        universe: List[StockProfile],
+        chain_analyses: List[ChainAnalysisOutput],
+        domestic_snapshots: Dict[str, DomesticStockSnapshot],
+    ) -> AutoPoolSnapshot:
+        held_map: Dict[str, PositionState] = {p.code: p for p in positions}
+        prev_map: Dict[str, PoolEntry] = {e.code: e for e in previous_entries}
+        analysis_by_theme: Dict[str, ChainAnalysisOutput] = {a.theme.value: a for a in chain_analyses}
+
+        # 1. 自动选入：基于最新产业链分析与合规过滤生成当前有效白名单
+        mapper = ChainWhitelistMapper(universe, self.filter_config)
+        new_wl_map: Dict[str, StrategicWhitelistItem] = {}
+        for analysis in chain_analyses:
+            for item in mapper.build_whitelist(analysis):
+                if item.code not in new_wl_map:
+                    new_wl_map[item.code] = item
+
+        snapshot = AutoPoolSnapshot(date=date)
+        kept_codes: Set[str] = set()
+
+        # 2. 先处理当前白名单自动选入的标的
+        for code, wl in new_wl_map.items():
+            snap = domestic_snapshots.get(code)
+            stage = snap.weinstein_stage if snap else 1
+            stage_label = STAGE_LABELS.get(stage, f"阶段{stage}")
+            analysis = analysis_by_theme.get(wl.theme)
+            bg_summary = analysis.event_summary if analysis else f"{wl.theme} / {wl.sub_sector} 主线"
+
+            has_pos = code in held_map
+            if has_pos:
+                pos = held_map[code]
+                status = FocusStatus.ACTIVE_POSITION.value
+                cur_info = f"持仓中（第{pos.holding_days}天，成本 {pos.effective_cost:.2f}，峰值 {pos.peak_rate_pct:+.2f}%）"
+            elif wl.catalysts or stage in (1, 2):
+                # 有明确待触发催化，或处于第1/2阶段准备突破 -> 重点关注：等待事件触发
+                status = FocusStatus.WAITING_TRIGGER.value
+                vol_txt = f"量比 {snap.vol_ratio:.2f}x" if snap else "等待量价"
+                cat_txt = f"待触发催化: {wl.catalysts[0]}" if wl.catalysts else "等待盘口突破信号"
+                cur_info = f"{vol_txt} | {cat_txt}"
+            else:
+                status = FocusStatus.WATCHLIST.value
+                cur_info = f"常规跟踪中（{wl.drive_type}，纯度 {wl.purity_score}）"
+
+            entry = PoolEntry(
+                code=code,
+                name=wl.name,
+                horizon_tier=wl.primary_horizon,
+                focus_status=status,
+                has_position=has_pos,
+                removal_blocked_by_position=False,
+                theme=wl.theme,
+                sub_sector=wl.sub_sector,
+                background_summary=bg_summary,
+                current_info=cur_info,
+                weinstein_stage=stage,
+                weinstein_stage_label=stage_label,
+                is_bottleneck=wl.is_bottleneck,
+                purity_score=wl.purity_score,
+                catalysts=wl.catalysts,
+                falsification_signals=wl.falsification_signals,
+                updated_at=date,
+            )
+            kept_codes.add(code)
+            self._bucket_entry(snapshot, entry)
+
+        # 3. 检查旧池子与持仓：无持仓且不在新白名单 -> 自动剔除；有持仓 -> 强制保留！
+        for code, pos in held_map.items():
+            if code in kept_codes:
+                continue
+            prev = prev_map.get(code)
+            snap = domestic_snapshots.get(code)
+            stage = snap.weinstein_stage if snap else (prev.weinstein_stage if prev else 2)
+            entry = PoolEntry(
+                code=code,
+                name=pos.name,
+                horizon_tier=pos.primary_horizon,
+                focus_status=FocusStatus.ACTIVE_POSITION.value,
+                has_position=True,
+                removal_blocked_by_position=True,
+                theme=prev.theme if prev else "held_legacy",
+                sub_sector=prev.sub_sector if prev else "持仓保护保留",
+                background_summary=prev.background_summary if prev else "原建仓背景已移出最新白名单，因尚有持仓强制保留跟踪",
+                current_info=f"[持仓保护] 已掉出最新白名单，继续盯防止损（第{pos.holding_days}天，峰值 {pos.peak_rate_pct:+.2f}%）",
+                weinstein_stage=stage,
+                weinstein_stage_label=STAGE_LABELS.get(stage, f"阶段{stage}"),
+                is_bottleneck=prev.is_bottleneck if prev else False,
+                purity_score=prev.purity_score if prev else 0.0,
+                catalysts=prev.catalysts if prev else [],
+                falsification_signals=prev.falsification_signals if prev else [],
+                updated_at=date,
+            )
+            kept_codes.add(code)
+            self._bucket_entry(snapshot, entry)
+
+        for old_code in prev_map:
+            if old_code not in kept_codes:
+                snapshot.auto_removed_codes.append(old_code)
+
+        # 重点关注按卡脖子与纯度排序
+        snapshot.focus_waiting.sort(key=lambda e: (e.is_bottleneck, e.purity_score), reverse=True)
+        return snapshot
+
+    @staticmethod
+    def _bucket_entry(snapshot: AutoPoolSnapshot, entry: PoolEntry) -> None:
+        if entry.focus_status == FocusStatus.ACTIVE_POSITION.value:
+            snapshot.held_protected.append(entry)
+        elif entry.focus_status == FocusStatus.WAITING_TRIGGER.value:
+            snapshot.focus_waiting.append(entry)
+        else:
+            tier = entry.horizon_tier if entry.horizon_tier in snapshot.watchlist_by_horizon else "mid"
+            snapshot.watchlist_by_horizon[tier].append(entry)
+
+    @staticmethod
+    def save_snapshot(snapshot: AutoPoolSnapshot, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(asdict(snapshot), ensure_ascii=False, indent=2), encoding="utf-8")
+
+    @staticmethod
+    def load_previous_entries(path: Path) -> List[PoolEntry]:
+        if not path.exists():
+            return []
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        entries: List[PoolEntry] = []
+        for item in raw.get("focus_waiting", []):
+            entries.append(PoolEntry(**item))
+        for item in raw.get("held_protected", []):
+            entries.append(PoolEntry(**item))
+        for tier_items in raw.get("watchlist_by_horizon", {}).values():
+            for item in tier_items:
+                entries.append(PoolEntry(**item))
+        return entries
