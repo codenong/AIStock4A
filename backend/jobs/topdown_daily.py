@@ -19,9 +19,11 @@ from contracts.chain_contract import ChainAnalysisOutput
 from contracts.domestic_sentiment import DomesticSentimentAudit
 from datasource.env_loader import load_dotenv_safe
 from datasource.global_market_fetcher import (
+    OpenAICompatibleLLMClient,
     discover_ashare_candidates_via_llm,
     run_domestic_audits_for_themes,
     run_global_source_pipeline,
+    save_llm_sessions_to_disk,
     verify_and_enrich_dynamic_candidates,
 )
 from datasource.local_data_adapter import (
@@ -120,13 +122,15 @@ def run_from_disk(
     run_date = date or resolved_date_probe or breadth_probe.date or datetime.now().strftime("%Y-%m-%d")
     breadth = load_breadth_from_sentiment(root / "raw" / "sentiment.json", date=run_date)
 
+    active_llm = llm_client or OpenAICompatibleLLMClient()
+
     # 1. 自动拉取海外风向标 + Tavily + LLM 推演 (若当日尚未产出 chain_analyses.json 或 --force)
     chain_analyses = [] if force else load_chain_analyses(topdown_dir / "chain_analyses.json")
     if auto_fetch_global and (force or not chain_analyses):
         _, fetched_analyses = run_global_source_pipeline(
             date=run_date,
             quote_provider=quote_provider,
-            llm_client=llm_client,
+            llm_client=active_llm,
             debug=debug,
         )
         if fetched_analyses:
@@ -149,7 +153,7 @@ def run_from_disk(
             except Exception:
                 candidates = []
         if auto_fetch_global and (force or not candidates):
-            candidates = discover_ashare_candidates_via_llm(chain_analyses, llm_client=llm_client)
+            candidates = discover_ashare_candidates_via_llm(chain_analyses, llm_client=active_llm)
             if candidates and not dry_run:
                 dyn_path.write_text(
                     json.dumps([asdict(c) for c in candidates], ensure_ascii=False, indent=2),
@@ -177,7 +181,7 @@ def run_from_disk(
             themes=themes,
             domestic_headlines=[],
             rumor_items=[],
-            llm_client=llm_client,
+            llm_client=active_llm,
         )
         if not dry_run and domestic_audits:
             (topdown_dir / "domestic_audits.json").write_text(
@@ -220,6 +224,18 @@ def run_from_disk(
     )
     if not dry_run:
         pool_mgr.save_snapshot(pool_snap, topdown_dir / "auto_pool.json")
+        saved_sessions = save_llm_sessions_to_disk(
+            session_root=topdown_dir / "llm_session",
+            date=run_date,
+            llm_client=active_llm,
+            universe=universe,
+            chain_analyses=chain_analyses,
+        )
+        if debug and saved_sessions:
+            print(
+                f"[DEBUG] LLM 会话日志已保存: {topdown_dir / 'llm_session' / run_date} ({saved_sessions} 个 .txt.gz)",
+                file=sys.stderr,
+            )
 
     return summary_to_api_payload(summary)
 

@@ -11,6 +11,7 @@ Stage 11/12/13: 全自动源头拉取与 AI 推演客户端（多源自动降级
 from __future__ import annotations
 
 import csv
+import gzip
 import http.client
 import io
 import json
@@ -522,6 +523,7 @@ class OpenAICompatibleLLMClient:
         self.api_key = os.getenv("LLM_API_KEY", "").strip()
         self.base_url = os.getenv("LLM_BASE_URL", "https://api.deepseek.com/v1").rstrip("/")
         self.model = os.getenv("LLM_MODEL", "deepseek-chat").strip() or "deepseek-chat"
+        self.session_logs: List[Dict[str, str]] = []
 
     @property
     def available(self) -> bool:
@@ -559,7 +561,17 @@ class OpenAICompatibleLLMClient:
         )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-        return data["choices"][0]["message"]["content"]
+        content = data["choices"][0]["message"]["content"]
+        self.session_logs.append(
+            {
+                "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "model": self.model,
+                "system_prompt": system_prompt,
+                "user_prompt": user_prompt,
+                "output": content,
+            }
+        )
+        return content
 
     @staticmethod
     def _clean_json_text(raw: str) -> str:
@@ -578,6 +590,7 @@ class OpenAICompatibleLLMClient:
         validator: Callable[[str], object],
         max_retries: int = 2,
         timeout: int = 45,
+        tag: str = "",
     ):
         """调用 LLM 并校验输出；遇到偶发 JSON 语法或 Schema 错误时自动清洗并带报错重试。"""
         last_exc: Optional[Exception] = None
@@ -585,6 +598,8 @@ class OpenAICompatibleLLMClient:
         cur_prompt = user_prompt
         for attempt in range(max_retries + 1):
             last_raw = self.chat_json(system_prompt, cur_prompt, timeout=timeout)
+            if self.session_logs and tag:
+                self.session_logs[-1]["tag"] = tag
             cleaned = self._clean_json_text(last_raw)
             try:
                 return validator(cleaned)
@@ -642,6 +657,7 @@ def run_global_source_pipeline(
                     prompt,
                     parse_and_validate_chain_output,
                     max_retries=2,
+                    tag=f"chain:{evt.theme.value}:{evt.symbol}_{evt.name}",
                 )
             else:
                 raw_json = llm.chat_json(CHAIN_SYSTEM_PROMPT, prompt)
@@ -688,6 +704,7 @@ def run_domestic_audits_for_themes(
                         prompt,
                         DomesticSentimentAudit.model_validate_json,
                         max_retries=1,
+                        tag=f"audit:{theme}",
                     )
                 )
             else:
@@ -757,6 +774,7 @@ def discover_ashare_candidates_via_llm(
                 user_prompt,
                 json.loads,
                 max_retries=1,
+                tag="mapping:ashare_candidates",
             )
         else:
             raw_json = llm.chat_json(ASHARE_MAPPER_SYSTEM_PROMPT, user_prompt)
@@ -845,3 +863,99 @@ def verify_and_enrich_dynamic_candidates(
 
     universe = build_auto_universe_from_sectors(candidates, enriched)
     return universe, enriched
+
+
+def _sanitize_filename(name: str) -> str:
+    cleaned = re.sub(r'[\\/:*?"<>|]+', "_", (name or "").strip())
+    return cleaned or "unknown"
+
+
+def write_llm_session_gz(
+    session_dir: Path,
+    file_stem: str,
+    entries: List[Dict[str, str]],
+) -> Optional[Path]:
+    """将 LLM 输入(System/User Prompt)与原始输出写入 <session_dir>/<file_stem>.txt.gz。"""
+    if not entries:
+        return None
+    session_dir.mkdir(parents=True, exist_ok=True)
+    out_path = session_dir / f"{_sanitize_filename(file_stem)}.txt.gz"
+    blocks: List[str] = []
+    for idx, item in enumerate(entries, 1):
+        blocks.append(
+            "\n".join(
+                [
+                    "=" * 64,
+                    f"[{idx}] 环节: {item.get('tag') or 'llm_call'} | 模型: {item.get('model', '')} | 时间: {item.get('timestamp', '')}",
+                    "=" * 64,
+                    "",
+                    "--- SYSTEM PROMPT ---",
+                    item.get("system_prompt", ""),
+                    "",
+                    "--- USER PROMPT (INPUT) ---",
+                    item.get("user_prompt", ""),
+                    "",
+                    "--- LLM RAW OUTPUT ---",
+                    item.get("output", ""),
+                    "",
+                ]
+            )
+        )
+    with gzip.open(out_path, "wt", encoding="utf-8") as gz:
+        gz.write("\n".join(blocks))
+    return out_path
+
+
+def save_llm_sessions_to_disk(
+    *,
+    session_root: Path,
+    date: str,
+    llm_client: Optional[OpenAICompatibleLLMClient],
+    universe: List["StockProfile"],
+    chain_analyses: List[ChainAnalysisOutput],
+) -> int:
+    """
+    自动创建 llm_session/<date>/ 目录并落盘：
+    1. 按个股名称写入 <股票名称>.txt.gz（汇总触发该股的产业链推演 + 动态选股映射 + 国内审计输入输出）；
+    2. 若某次推演未映射出个股，也按风向标/环节写入对应 .txt.gz，确保每次 LLM 调用均可追溯。
+    """
+    logs = getattr(llm_client, "session_logs", None) if llm_client is not None else None
+    if not logs:
+        return 0
+
+    day_dir = session_root / date
+    day_dir.mkdir(parents=True, exist_ok=True)
+    written = 0
+
+    # 按 sub_sector 反查关联 theme
+    sub_to_themes: Dict[str, set] = {}
+    for a in chain_analyses:
+        for imp in a.chain_impacts:
+            sub_to_themes.setdefault(imp.sub_sector, set()).add(a.theme.value)
+
+    mapping_logs = [x for x in logs if str(x.get("tag", "")).startswith("mapping:")]
+
+    # 1. 为每只入选股票生成 <股票名称>.txt.gz
+    for prof in universe:
+        rel_themes = set()
+        for sub in prof.sub_sectors:
+            rel_themes.update(sub_to_themes.get(sub, set()))
+        matched: List[Dict[str, str]] = []
+        for entry in logs:
+            tag = str(entry.get("tag", ""))
+            if any(tag.startswith(f"chain:{t}:") or tag == f"audit:{t}" for t in rel_themes):
+                matched.append(entry)
+        matched.extend(mapping_logs)
+        if not matched:
+            matched = list(logs)
+        if write_llm_session_gz(day_dir, prof.name, matched) is not None:
+            written += 1
+
+    # 2. 同时保留按触发风向标/映射的原始会话记录
+    for idx, entry in enumerate(logs, 1):
+        tag = str(entry.get("tag") or f"call_{idx}")
+        stem = tag.replace(":", "_")
+        if write_llm_session_gz(day_dir, stem, [entry]) is not None:
+            written += 1
+
+    return written
