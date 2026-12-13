@@ -11,10 +11,13 @@ Stage 11/12/13: 全自动源头拉取与 AI 推演客户端（多源自动降级
 from __future__ import annotations
 
 import csv
+import http.client
 import io
 import json
 import os
 import re
+import socket
+import struct
 import sys
 import time
 import urllib.parse
@@ -94,10 +97,110 @@ STOOQ_SYMBOLS: Dict[str, str] = {
 }
 
 
+def _recv_exact(sock: socket.socket, n: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise ConnectionError("SOCKS5 代理连接意外关闭")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def _socks5_connect(
+    proxy_host: str,
+    proxy_port: int,
+    dest_host: str,
+    dest_port: int,
+    timeout: Optional[float] = None,
+    username: Optional[str] = None,
+    password: Optional[str] = None,
+) -> socket.socket:
+    sock = socket.create_connection((proxy_host, proxy_port), timeout=timeout)
+    try:
+        methods = b"\x02\x00" if username is not None else b"\x00"
+        sock.sendall(b"\x05" + bytes([len(methods)]) + methods)
+        ver, chosen = _recv_exact(sock, 2)
+        if ver != 5 or chosen == 0xFF:
+            raise ConnectionError(f"SOCKS5 握手失败: ver={ver}, method={chosen}")
+        if chosen == 0x02:
+            u_bytes = (username or "").encode("utf-8")
+            p_bytes = (password or "").encode("utf-8")
+            sock.sendall(b"\x01" + bytes([len(u_bytes)]) + u_bytes + bytes([len(p_bytes)]) + p_bytes)
+            auth_ver, auth_status = _recv_exact(sock, 2)
+            if auth_ver != 1 or auth_status != 0:
+                raise ConnectionError("SOCKS5 用户名/密码认证失败")
+
+        host_bytes = dest_host.encode("idna")
+        req = b"\x05\x01\x00\x03" + bytes([len(host_bytes)]) + host_bytes + struct.pack("!H", dest_port)
+        sock.sendall(req)
+        rep = _recv_exact(sock, 4)
+        if rep[0] != 5 or rep[1] != 0:
+            raise ConnectionError(f"SOCKS5 CONNECT 失败，错误码={rep[1]}")
+        atyp = rep[3]
+        if atyp == 1:
+            _recv_exact(sock, 4)
+        elif atyp == 3:
+            alen = _recv_exact(sock, 1)[0]
+            _recv_exact(sock, alen)
+        elif atyp == 4:
+            _recv_exact(sock, 16)
+        _recv_exact(sock, 2)
+        return sock
+    except Exception:
+        sock.close()
+        raise
+
+
+def _make_socks5_connector(proxy_host: str, proxy_port: int, username: Optional[str], password: Optional[str]):
+    def _create_conn(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None):
+        t = None if timeout is socket._GLOBAL_DEFAULT_TIMEOUT else timeout
+        return _socks5_connect(proxy_host, proxy_port, address[0], int(address[1]), timeout=t, username=username, password=password)
+    return _create_conn
+
+
+class _Socks5HTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, proxy_host: str, proxy_port: int, username: Optional[str] = None, password: Optional[str] = None):
+        super().__init__()
+        self._connector = _make_socks5_connector(proxy_host, proxy_port, username, password)
+
+    def http_open(self, req):
+        connector = self._connector
+        class _Conn(http.client.HTTPConnection):
+            def __init__(self, host, port=None, **kwargs):
+                super().__init__(host, port=port, **kwargs)
+                self._create_connection = connector
+        return self.do_open(_Conn, req)
+
+
+class _Socks5HTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, proxy_host: str, proxy_port: int, username: Optional[str] = None, password: Optional[str] = None):
+        super().__init__()
+        self._connector = _make_socks5_connector(proxy_host, proxy_port, username, password)
+
+    def https_open(self, req):
+        connector = self._connector
+        class _Conn(http.client.HTTPSConnection):
+            def __init__(self, host, port=None, **kwargs):
+                super().__init__(host, port=port, **kwargs)
+                self._create_connection = connector
+        return self.do_open(_Conn, req)
+
+
 def _build_quote_opener(proxy_url: Optional[str] = None) -> urllib.request.OpenerDirector:
     proxy = (proxy_url if proxy_url is not None else (os.getenv("GLOBAL_QUOTE_PROXY") or os.getenv("YAHOO_PROXY") or "")).strip()
-    if proxy and (proxy.startswith("http://") or proxy.startswith("https://")):
+    if not proxy:
+        return urllib.request.build_opener()
+    lower = proxy.lower()
+    if lower.startswith("http://") or lower.startswith("https://"):
         return urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+    if lower.startswith("socks5://") or lower.startswith("socks5h://"):
+        parsed = urllib.parse.urlparse(proxy)
+        if parsed.hostname and parsed.port:
+            return urllib.request.build_opener(
+                _Socks5HTTPHandler(parsed.hostname, parsed.port, parsed.username, parsed.password),
+                _Socks5HTTPSHandler(parsed.hostname, parsed.port, parsed.username, parsed.password),
+            )
     return urllib.request.build_opener()
 
 
