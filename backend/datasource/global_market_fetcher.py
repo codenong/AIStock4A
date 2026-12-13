@@ -1,19 +1,27 @@
 """
-Stage 11/12: 全自动源头拉取与 AI 推演客户端
-1. YahooChartQuoteProvider: 零依赖拉取海外风向标真实日线行情，支持通过 GLOBAL_QUOTE_PROXY 单独走代理（不影响 DeepSeek 直连）。
+Stage 11/12/13: 全自动源头拉取与 AI 推演客户端（多源自动降级版）
+1. MultiSourceQuoteProvider:
+   - 国内直连低风控源：腾讯财经 (美股ETF) + 新浪财经 (美股ETF/布伦特原油/COMEX黄金/外汇)
+   - 海外原生口径源：Stooq (纯CSV无429) + Yahoo Finance (query1/query2)，支持 GLOBAL_QUOTE_PROXY 独立代理（不影响 DeepSeek 直连）
+   - 本地缓存兜底：每次成功自动写入 global_quotes_cache.json
 2. OpenAICompatibleLLMClient: 复用 .env 中的 LLM_API_KEY / LLM_BASE_URL / LLM_MODEL 自动推演产业链与国内防迷魂药审计。
 3. DEFAULT_SEED_MEMBERS: 当本地尚无 sector_members.json 时提供五大主线核心映射种子池，结合 klines.json 自动选股入池。
 """
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import os
+import re
 import sys
+import time
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
-from typing import Dict, List, Optional
+from pathlib import Path
+from typing import Callable, Dict, List, Optional, Tuple
 
 from contracts.chain_contract import (
     CHAIN_SYSTEM_PROMPT,
@@ -51,6 +59,40 @@ DEFAULT_SEED_MEMBERS: List[SectorMemberMeta] = [
     SectorMemberMeta(code="sh688271", name="联影医疗", sub_sectors=["基因编辑与精准医疗"], theme_revenue_ratio=0.85, overseas_revenue_ratio=0.20),
 ]
 
+TENCENT_US_SYMBOLS: Dict[str, str] = {
+    "XLE": "usXLE",
+    "XLU": "usXLU",
+    "SMH": "usSMH",
+    "XBI": "usXBI",
+}
+
+SINA_US_SYMBOLS: Dict[str, str] = {
+    "XLE": "xle",
+    "XLU": "xlu",
+    "SMH": "smh",
+    "XBI": "xbi",
+}
+
+SINA_GLOBAL_FUTURES: Dict[str, str] = {
+    "BZ=F": "OIL",
+    "GC=F": "GC",
+}
+
+SINA_FX_SYMBOLS: Dict[str, str] = {
+    "USDILS=X": "fx_susdils",
+}
+
+STOOQ_SYMBOLS: Dict[str, str] = {
+    "XLE": "xle.us",
+    "XLU": "xlu.us",
+    "SMH": "smh.us",
+    "XBI": "xbi.us",
+    "BZ=F": "cb.f",
+    "GC=F": "gc.f",
+    "USDILS=X": "usdils",
+    "^VIX": "^vix",
+}
+
 
 def _build_quote_opener(proxy_url: Optional[str] = None) -> urllib.request.OpenerDirector:
     proxy = (proxy_url if proxy_url is not None else (os.getenv("GLOBAL_QUOTE_PROXY") or os.getenv("YAHOO_PROXY") or "")).strip()
@@ -59,70 +101,310 @@ def _build_quote_opener(proxy_url: Optional[str] = None) -> urllib.request.Opene
     return urllib.request.build_opener()
 
 
-class YahooChartQuoteProvider:
-    """直接请求 Yahoo Finance 公开 Chart JSON 接口，支持 GLOBAL_QUOTE_PROXY 独立代理。"""
+def _build_direct_opener() -> urllib.request.OpenerDirector:
+    # 明确跳过环境代理，保证国内直连腾讯/新浪不被全局代理干扰
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
-    def __init__(self, proxy_url: Optional[str] = None) -> None:
+
+def parse_tencent_kline_json(raw_text: str, lookback: int = 25) -> List[DailyBar]:
+    data = json.loads(raw_text)
+    payload = data.get("data") or {}
+    bars: List[DailyBar] = []
+    for sym_obj in payload.values():
+        if not isinstance(sym_obj, dict):
+            continue
+        rows = sym_obj.get("day") or sym_obj.get("qfqday") or []
+        for row in rows:
+            if not isinstance(row, list) or len(row) < 5:
+                continue
+            d_str = str(row[0])[:10]
+            o, c, h, l = float(row[1]), float(row[2]), float(row[3]), float(row[4])
+            v = float(row[5]) if len(row) > 5 and row[5] not in (None, "") else 0.0
+            bars.append(DailyBar(date=d_str, open=o, high=h, low=l, close=c, volume=v))
+        if bars:
+            break
+    return bars[-lookback:]
+
+
+def parse_sina_us_kline_json(raw_text: str, lookback: int = 25) -> List[DailyBar]:
+    rows = json.loads(raw_text)
+    if not isinstance(rows, list):
+        return []
+    bars: List[DailyBar] = []
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        d_str = str(r.get("d") or r.get("date") or "")[:10]
+        if not d_str:
+            continue
+        o = float(r.get("o") or r.get("open") or 0.0)
+        h = float(r.get("h") or r.get("high") or 0.0)
+        l = float(r.get("l") or r.get("low") or 0.0)
+        c = float(r.get("c") or r.get("close") or 0.0)
+        v = float(r.get("v") or r.get("volume") or 0.0)
+        if c <= 0 or o <= 0:
+            continue
+        bars.append(DailyBar(date=d_str, open=o, high=h, low=l, close=c, volume=v))
+    return bars[-lookback:]
+
+
+def parse_sina_futures_jsonp(raw_text: str, lookback: int = 25) -> List[DailyBar]:
+    m = re.search(r"(\[.*\])", raw_text, flags=re.DOTALL)
+    if not m:
+        return []
+    rows = json.loads(m.group(1))
+    bars: List[DailyBar] = []
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        d_str = str(r.get("date") or r.get("d") or "")[:10]
+        if not d_str:
+            continue
+        o = float(r.get("open") or r.get("o") or 0.0)
+        h = float(r.get("high") or r.get("h") or 0.0)
+        l = float(r.get("low") or r.get("l") or 0.0)
+        c = float(r.get("close") or r.get("c") or 0.0)
+        v = float(r.get("volume") or r.get("v") or 0.0)
+        if c <= 0 or o <= 0:
+            continue
+        bars.append(DailyBar(date=d_str, open=o, high=h, low=l, close=c, volume=v))
+    return bars[-lookback:]
+
+
+def parse_sina_fx_jsonp(raw_text: str, lookback: int = 25) -> List[DailyBar]:
+    m = re.search(r'"([^"]+)"', raw_text)
+    if not m:
+        return []
+    bars: List[DailyBar] = []
+    for item in m.group(1).split("|"):
+        parts = [p.strip() for p in item.split(",")]
+        if len(parts) < 5:
+            continue
+        d_str = parts[0][:10]
+        o, l, h, c = float(parts[1]), float(parts[2]), float(parts[3]), float(parts[4])
+        if c <= 0 or o <= 0:
+            continue
+        bars.append(DailyBar(date=d_str, open=o, high=max(h, l, o, c), low=min(h, l, o, c), close=c, volume=0.0))
+    return bars[-lookback:]
+
+
+def parse_stooq_csv(raw_text: str, lookback: int = 25) -> List[DailyBar]:
+    reader = csv.DictReader(io.StringIO(raw_text.strip()))
+    bars: List[DailyBar] = []
+    for row in reader:
+        d_str = (row.get("Date") or "").strip()
+        if not d_str or row.get("Close") in (None, "", "N/D"):
+            continue
+        try:
+            o = float(row["Open"])
+            h = float(row["High"])
+            l = float(row["Low"])
+            c = float(row["Close"])
+            v = float(row.get("Volume") or 0.0)
+        except (KeyError, ValueError):
+            continue
+        if c <= 0:
+            continue
+        bars.append(DailyBar(date=d_str, open=o, high=h, low=l, close=c, volume=v))
+    return bars[-lookback:]
+
+
+class MultiSourceQuoteProvider:
+    """
+    多源海外风向标日线拉取器：
+    - 国内源（tencent / sina）：直连低风控
+    - 海外源（stooq / yahoo）：支持 GLOBAL_QUOTE_PROXY 独立代理
+    - 自动写入并降级读取本地缓存 global_quotes_cache.json
+    """
+
+    def __init__(
+        self,
+        proxy_url: Optional[str] = None,
+        cache_path: Optional[Path] = None,
+        debug: bool = False,
+    ) -> None:
         self.proxy_url = proxy_url
-        self.opener = _build_quote_opener(proxy_url)
+        self.proxy_opener = _build_quote_opener(proxy_url)
+        self.opener = self.proxy_opener
+        self.direct_opener = _build_direct_opener()
+        self.debug = debug
+        self.last_source_by_symbol: Dict[str, str] = {}
+        if cache_path is None:
+            data_dir = os.getenv("ASTOCK_DATA_DIR", "").strip()
+            base = Path(data_dir) if data_dir else Path(__file__).resolve().parents[1] / "data"
+            cache_path = base / "raw" / "global_quotes_cache.json"
+        self.cache_path = cache_path
 
-    def fetch_recent_bars(self, symbol: str, lookback: int = 25) -> List[DailyBar]:
+    def _source_order(self) -> List[str]:
+        raw = os.getenv("GLOBAL_QUOTE_SOURCE_ORDER", "tencent,sina,stooq,yahoo").strip()
+        return [s.strip().lower() for s in raw.split(",") if s.strip()]
+
+    def _fetch_tencent(self, symbol: str, lookback: int) -> List[DailyBar]:
+        tc_sym = TENCENT_US_SYMBOLS.get(symbol)
+        if not tc_sym:
+            return []
+        url = f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={urllib.parse.quote(tc_sym)},day,,,{max(lookback, 30)},qfq"
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with self.direct_opener.open(req, timeout=10) as resp:
+            return parse_tencent_kline_json(resp.read().decode("utf-8", errors="ignore"), lookback=lookback)
+
+    def _fetch_sina(self, symbol: str, lookback: int) -> List[DailyBar]:
+        headers = {
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
+            "Referer": "https://finance.sina.com.cn/",
+        }
+        if symbol in SINA_US_SYMBOLS:
+            url = f"https://stock.finance.sina.com.cn/usstock/api/json_v2.php/US_MinKService.getDailyK?symbol={SINA_US_SYMBOLS[symbol]}"
+            req = urllib.request.Request(url, headers=headers)
+            with self.direct_opener.open(req, timeout=10) as resp:
+                return parse_sina_us_kline_json(resp.read().decode("utf-8", errors="ignore"), lookback=lookback)
+        if symbol in SINA_GLOBAL_FUTURES:
+            fut = SINA_GLOBAL_FUTURES[symbol]
+            url = f"https://stock2.finance.sina.com.cn/futures/api/jsonp.php/var%20_d=/GlobalFuturesService.getGlobalFuturesDailyKLine?symbol={fut}"
+            req = urllib.request.Request(url, headers=headers)
+            with self.direct_opener.open(req, timeout=10) as resp:
+                return parse_sina_futures_jsonp(resp.read().decode("gbk", errors="ignore"), lookback=lookback)
+        if symbol in SINA_FX_SYMBOLS:
+            fx = SINA_FX_SYMBOLS[symbol]
+            url = f"https://vip.stock.finance.sina.com.cn/forex/api/jsonp.php/var%20_fx=/NewForexService.getDayKLine?symbol={fx}"
+            req = urllib.request.Request(url, headers=headers)
+            with self.direct_opener.open(req, timeout=10) as resp:
+                return parse_sina_fx_jsonp(resp.read().decode("gbk", errors="ignore"), lookback=lookback)
+        return []
+
+    def _fetch_stooq(self, symbol: str, lookback: int) -> List[DailyBar]:
+        sq_sym = STOOQ_SYMBOLS.get(symbol)
+        if not sq_sym:
+            return []
+        url = f"https://stooq.com/q/d/l/?s={urllib.parse.quote(sq_sym, safe='')}&i=d"
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with self.proxy_opener.open(req, timeout=12) as resp:
+            return parse_stooq_csv(resp.read().decode("utf-8", errors="ignore"), lookback=lookback)
+
+    def _fetch_yahoo(self, symbol: str, lookback: int) -> List[DailyBar]:
         encoded = urllib.parse.quote(symbol, safe="")
-        hosts = ["query1.finance.yahoo.com", "query2.finance.yahoo.com"]
-        last_exc: Optional[Exception] = None
-        data = None
         headers = {
             "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
             "Accept": "application/json,text/plain,*/*",
             "Accept-Language": "en-US,en;q=0.9",
         }
-        for host in hosts:
+        last_exc: Optional[Exception] = None
+        data = None
+        for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
             url = f"https://{host}/v8/finance/chart/{encoded}?range=2mo&interval=1d"
             req = urllib.request.Request(url, headers=headers)
             try:
-                with self.opener.open(req, timeout=12) as resp:
+                with self.proxy_opener.open(req, timeout=12) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
                 break
             except Exception as exc:
                 last_exc = exc
+                time.sleep(0.25)
         if data is None:
-            print(f"[WARN] 拉取海外风向标 {symbol} 失败: {last_exc}", file=sys.stderr)
+            if last_exc:
+                raise last_exc
             return []
 
+        res = data["chart"]["result"][0]
+        ts_list = res.get("timestamp") or []
+        q = res["indicators"]["quote"][0]
+        opens = q.get("open") or []
+        highs = q.get("high") or []
+        lows = q.get("low") or []
+        closes = q.get("close") or []
+        vols = q.get("volume") or []
+
+        bars: List[DailyBar] = []
+        for i, ts in enumerate(ts_list):
+            c = closes[i] if i < len(closes) else None
+            o = opens[i] if i < len(opens) else None
+            h = highs[i] if i < len(highs) else None
+            l = lows[i] if i < len(lows) else None
+            v = vols[i] if i < len(vols) else 0
+            if c is None or o is None or h is None or l is None:
+                continue
+            d_str = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
+            bars.append(DailyBar(date=d_str, open=float(o), high=float(h), low=float(l), close=float(c), volume=float(v or 0.0)))
+        return bars[-lookback:]
+
+    def _save_cache(self, symbol: str, source: str, bars: List[DailyBar]) -> None:
         try:
-            res = data["chart"]["result"][0]
-            ts_list = res.get("timestamp") or []
-            q = res["indicators"]["quote"][0]
-            opens = q.get("open") or []
-            highs = q.get("high") or []
-            lows = q.get("low") or []
-            closes = q.get("close") or []
-            vols = q.get("volume") or []
+            self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+            cache = {}
+            if self.cache_path.exists():
+                cache = json.loads(self.cache_path.read_text(encoding="utf-8"))
+            cache[symbol] = {
+                "source": source,
+                "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "bars": [
+                    {"date": b.date, "open": b.open, "high": b.high, "low": b.low, "close": b.close, "volume": b.volume}
+                    for b in bars
+                ],
+            }
+            self.cache_path.write_text(json.dumps(cache, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:
+            pass
 
-            bars: List[DailyBar] = []
-            for i, ts in enumerate(ts_list):
-                c = closes[i] if i < len(closes) else None
-                o = opens[i] if i < len(opens) else None
-                h = highs[i] if i < len(highs) else None
-                l = lows[i] if i < len(lows) else None
-                v = vols[i] if i < len(vols) else 0
-                if c is None or o is None or h is None or l is None:
-                    continue
-                d_str = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
-                bars.append(
-                    DailyBar(
-                        date=d_str,
-                        open=float(o),
-                        high=float(h),
-                        low=float(l),
-                        close=float(c),
-                        volume=float(v or 0.0),
-                    )
+    def _load_cache(self, symbol: str, lookback: int) -> List[DailyBar]:
+        try:
+            if not self.cache_path.exists():
+                return []
+            cache = json.loads(self.cache_path.read_text(encoding="utf-8"))
+            entry = cache.get(symbol) or {}
+            rows = entry.get("bars") or []
+            return [
+                DailyBar(
+                    date=str(r["date"]),
+                    open=float(r["open"]),
+                    high=float(r["high"]),
+                    low=float(r["low"]),
+                    close=float(r["close"]),
+                    volume=float(r.get("volume", 0.0)),
                 )
-            return bars[-lookback:]
-        except Exception as exc:
-            print(f"[WARN] 解析海外风向标 {symbol} 失败: {exc}", file=sys.stderr)
+                for r in rows[-lookback:]
+            ]
+        except Exception:
             return []
+
+    def fetch_recent_bars(self, symbol: str, lookback: int = 25) -> List[DailyBar]:
+        fetchers: Dict[str, Callable[[str, int], List[DailyBar]]] = {
+            "tencent": self._fetch_tencent,
+            "sina": self._fetch_sina,
+            "stooq": self._fetch_stooq,
+            "yahoo": self._fetch_yahoo,
+        }
+        errors: List[str] = []
+        for src in self._source_order():
+            fn = fetchers.get(src)
+            if fn is None:
+                continue
+            try:
+                bars = fn(symbol, lookback)
+                if len(bars) >= 6:
+                    self.last_source_by_symbol[symbol] = src
+                    self._save_cache(symbol, src, bars)
+                    if self.debug:
+                        print(
+                            f"[DEBUG] 风向标 {symbol}: 命中 {src} ({len(bars)} 根日线, 最新 {bars[-1].date})",
+                            file=sys.stderr,
+                        )
+                    return bars
+            except Exception as exc:
+                errors.append(f"{src}: {exc}")
+
+        cached = self._load_cache(symbol, lookback)
+        if cached:
+            self.last_source_by_symbol[symbol] = "cache"
+            print(f"[WARN] 拉取海外风向标 {symbol} 在线源均失败，已降级使用本地缓存 ({len(cached)} 根)", file=sys.stderr)
+            return cached
+
+        err_msg = " | ".join(errors) if errors else "无可用数据源"
+        print(f"[WARN] 拉取海外风向标 {symbol} 失败: {err_msg}", file=sys.stderr)
+        return []
+
+
+# 向后兼容旧类名引用
+YahooChartQuoteProvider = MultiSourceQuoteProvider
 
 
 class OpenAICompatibleLLMClient:
@@ -184,7 +466,7 @@ def run_global_source_pipeline(
     自动执行 Stage 1 全链路：
     拉取海外风向标 -> 检测异动 -> 调 Tavily 权威源 -> 调 LLM 推演产业链 -> 校验输出。
     """
-    provider = quote_provider or YahooChartQuoteProvider()
+    provider = quote_provider or MultiSourceQuoteProvider(debug=debug)
     llm = llm_client or OpenAICompatibleLLMClient()
 
     detector = SignalAnomalyDetector()
