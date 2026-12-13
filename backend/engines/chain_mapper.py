@@ -11,7 +11,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from chain_contract import ChainAnalysisOutput, ImpactHorizon
+from contracts.chain_contract import ChainAnalysisOutput, ImpactHorizon
 
 
 @dataclass

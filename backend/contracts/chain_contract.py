@@ -11,7 +11,7 @@ from enum import Enum
 from typing import List, Literal, Optional
 from pydantic import BaseModel, Field, field_validator
 
-from global_signals import GlobalTheme, GlobalTriggerEvent
+from datasource.global_signals import GlobalTheme, GlobalTriggerEvent
 
 
 class ImpactHorizon(str, Enum):

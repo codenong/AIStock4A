@@ -267,7 +267,8 @@ def main(argv=None) -> int:
     if skip_fetch:
         log("○ 跳过自动交易（--skip-fetch 离线模式，避免用旧关注池误建仓）", fh)
     else:
-        run([sys.executable, "-m", "jobs.autotrade_daily"], fh, "⑧b 自动交易（建仓+止损）")
+        # run([sys.executable, "-m", "jobs.autotrade_daily"], fh, "⑧b 自动交易（建仓+止损）")  # 原版
+        run([sys.executable, "-m", "jobs.topdown_daily"], fh, "⑧b 自动交易（建仓+止损）")    # 新引擎
 
     # ⑨ 个股研究档案：持仓全量 + 关注池质量分 Top20 常驻生成六章 md，
     #    其余关注股在页面点开时按需生成；每天巡检已有档案的重大公告指纹，
