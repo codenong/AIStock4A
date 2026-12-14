@@ -662,6 +662,27 @@ def run_global_source_pipeline(
             else:
                 raw_json = llm.chat_json(CHAIN_SYSTEM_PROMPT, prompt)
                 parsed = parse_and_validate_chain_output(raw_json)
+            parsed.trigger_detail = (
+                f"{evt.name}({evt.symbol}) | 涨跌 {evt.daily_return_pct:+.2f}% "
+                f"| 波幅 {evt.range_vs_atr:.2f}x ATR | 量比 {evt.vol_ratio:.2f}x"
+                + (f" | {'；'.join(evt.trigger_reasons)}" if evt.trigger_reasons else "")
+            )
+            parsed_sources = []
+            for sn in snippets[:8]:
+                s_str = str(sn).strip()
+                url = ""
+                rest = s_str
+                if s_str.startswith("[http") and "]" in s_str:
+                    end_idx = s_str.find("]")
+                    url = s_str[1:end_idx].strip()
+                    rest = s_str[end_idx + 1:].strip()
+                title = rest.split(":", 1)[0].strip() if ":" in rest else rest[:80]
+                parsed_sources.append({
+                    "title": title[:100],
+                    "url": url,
+                    "snippet": rest[:200],
+                })
+            parsed.source_news = parsed_sources
             analyses.append(parsed)
         except Exception as exc:
             print(f"[WARN] 产业链推演 {evt.symbol} 失败: {exc}", file=sys.stderr)

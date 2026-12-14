@@ -282,6 +282,8 @@
               <span class="badge badge-blue">${c.impact_source}</span>
             </div>
             <div style="font-size:13px;margin:8px 0;color:#e2e8f0;">${c.event_summary}</div>
+            ${c.trigger_detail ? `<div class="item-meta" style="margin-bottom:6px;"><strong>触发风向标：</strong>${c.trigger_detail}</div>` : ''}
+            ${(c.source_news && c.source_news.length) ? `<div class="item-meta" style="margin-bottom:8px;line-height:1.7;"><strong>原始新闻来源：</strong>${c.source_news.map(n => n.url ? `<a href="${n.url}" target="_blank" rel="noopener noreferrer" style="color:var(--accent);text-decoration:none;margin-right:10px;">🔗 ${n.title || n.url}</a>` : `<span style="margin-right:10px;">• ${n.title || n.snippet}</span>`).join("")}</div>` : ''}
             <table>
               <thead><tr><th>环节</th><th>细分板块</th><th>方向</th><th>周期/驱动</th><th>传导机制</th></tr></thead>
               <tbody>${rows}</tbody>
@@ -354,9 +356,12 @@
         const tierBadge = ev.horizon_tier === "long"
           ? '<span class="badge badge-green">长期(long)</span>'
           : (ev.horizon_tier === "short" ? '<span class="badge badge-amber">短期(short)</span>' : '<span class="badge badge-blue">中期</span>');
-        const tlLines = (ev.timeline || []).slice(-6).map(t =>
-          `<div style="margin-top:3px;">${t.is_new ? '<span class="badge badge-red">新</span> ' : ''}<span style="color:var(--muted);">[${(t.timestamp||'').slice(0,16)}]</span> ${t.summary}</div>`
-        ).join("") || '<div class="empty">暂无时间线新闻</div>';
+        const tlLines = (ev.timeline || []).slice(-6).map(t => {
+          const txt = t.url
+            ? `<a href="${t.url}" target="_blank" rel="noopener noreferrer" style="color:var(--accent);text-decoration:none;">${t.summary}</a>`
+            : t.summary;
+          return `<div style="margin-top:3px;">${t.is_new ? '<span class="badge badge-red">新</span> ' : ''}<span style="color:var(--muted);">[${(t.timestamp||'').slice(0,16)}]</span> ${txt}</div>`;
+        }).join("") || '<div class="empty">暂无时间线新闻</div>';
         const an = ev.latest_analysis;
         const anHtml = an ? `<div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--border);"><strong>最新时间线研判（${an.expectation_gap}）：</strong>${an.event_summary}</div>` : '';
         return `

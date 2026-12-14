@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 from enum import Enum
-from typing import List, Literal, Optional
+from typing import Dict, List, Literal, Optional
 from pydantic import BaseModel, Field, field_validator
 
 from datasource.global_signals import GlobalTheme, GlobalTriggerEvent
@@ -63,6 +63,12 @@ class ChainAnalysisOutput(BaseModel):
     )
     key_catalysts_ahead: List[str] = Field(
         default_factory=list, description="未来可跟踪的关键催化时间节点"
+    )
+    trigger_detail: str = Field(
+        default="", description="触发该推演的风向标或观察事件量化详情"
+    )
+    source_news: List[Dict[str, str]] = Field(
+        default_factory=list, description="原始新闻来源列表 [{title, url, snippet}]"
     )
 
 

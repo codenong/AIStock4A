@@ -320,6 +320,15 @@ class HourlyEventTimelineTracker:
                         )
                     else:
                         parsed = parse_and_validate_chain_output(llm.chat_json(CHAIN_SYSTEM_PROMPT, prompt))
+                    parsed.trigger_detail = f"整点观察({spec.horizon_tier}): {spec.title} | 新增 {len(added)} 条"
+                    parsed.source_news = [
+                        {
+                            "title": (item.get("summary") or "")[:90],
+                            "url": item.get("url") or "",
+                            "snippet": (item.get("summary") or "")[:200],
+                        }
+                        for item in rec["timeline"][-5:]
+                    ]
                     rec["latest_analysis"] = parsed.model_dump(mode="json")
                     analyzed_events += 1
                     gap_str = getattr(parsed.expectation_gap, "value", str(parsed.expectation_gap))
