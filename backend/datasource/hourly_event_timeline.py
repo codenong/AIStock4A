@@ -26,6 +26,7 @@ from contracts.chain_contract import (
 )
 from datasource.global_market_fetcher import OpenAICompatibleLLMClient
 from datasource.global_signals import GlobalTheme, GlobalTriggerEvent, search_global_news
+from datasource.notifier import notify_deltachat
 
 
 @dataclass(frozen=True)
@@ -195,6 +196,13 @@ class HourlyEventTimelineTracker:
         checked = 0
         new_news_events = 0
         analyzed_events = 0
+        notified_lines: List[str] = []
+        high_value_gaps = {
+            "结构性重估(难以一次充分定价)",
+            "新变量首次出现",
+            "趋势超预期加速",
+            "预期反转",
+        }
 
         specs = TIERED_WATCH_EVENTS[:limit]
         batch_mode = os.getenv("HOURLY_WATCH_BATCH_MODE", "1").strip().lower() not in ("0", "false", "no")
@@ -314,11 +322,25 @@ class HourlyEventTimelineTracker:
                         parsed = parse_and_validate_chain_output(llm.chat_json(CHAIN_SYSTEM_PROMPT, prompt))
                     rec["latest_analysis"] = parsed.model_dump(mode="json")
                     analyzed_events += 1
+                    gap_str = getattr(parsed.expectation_gap, "value", str(parsed.expectation_gap))
+                    if added and gap_str in high_value_gaps:
+                        impacts_txt = "、".join(
+                            f"{imp.sub_sector}({imp.direction}/{imp.primary_horizon.value})"
+                            for imp in (parsed.chain_impacts or [])[:4]
+                        )
+                        notified_lines.append(
+                            f"• [{spec.horizon_tier}] {spec.title}｜{gap_str}\n"
+                            f"  摘要: {parsed.event_summary}\n"
+                            f"  传导: {impacts_txt or '待映射'}"
+                        )
                 except Exception as exc:
                     print(f"[WARN] 时间线推演 {spec.title} 失败: {exc}", file=sys.stderr)
 
         state["updated_at"] = now_iso
         self.save_state(state)
+        if notified_lines:
+            msg = f"【整点观察新进展重估】{now_iso}\n" + "\n".join(notified_lines)
+            notify_deltachat(msg, debug=debug)
         if debug:
             print(
                 f"[DEBUG] 小时级观察事件巡检完成: 检查 {checked} 项 | 发现新进展 {new_news_events} 项 | 触发时间线重估 {analyzed_events} 项",

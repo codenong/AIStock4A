@@ -20,6 +20,7 @@ from contracts.domestic_sentiment import DomesticSentimentAudit
 from datasource.env_loader import load_dotenv_safe
 from datasource.cyclical_monitor import run_cyclical_sector_monitor
 from datasource.polymarket_radar import PolymarketWorldRadar
+from datasource.notifier import notify_deltachat
 from datasource.global_market_fetcher import (
     OpenAICompatibleLLMClient,
     discover_ashare_candidates_via_llm,
@@ -297,7 +298,61 @@ def run_from_disk(
                 file=sys.stderr,
             )
 
-    return summary_to_api_payload(summary)
+    payload = summary_to_api_payload(summary)
+
+    if not dry_run:
+        sections: List[str] = []
+
+        # 1) 全局闸门状态切换检测
+        regime_file = topdown_dir / "last_regime.json"
+        prev_regime = ""
+        if regime_file.exists():
+            try:
+                prev_regime = str(json.loads(regime_file.read_text(encoding="utf-8")).get("regime") or "")
+            except Exception:
+                prev_regime = ""
+        cur_regime = str(payload.get("regime") or "")
+        regime_file.write_text(json.dumps({"date": run_date, "regime": cur_regime}, ensure_ascii=False), encoding="utf-8")
+        if prev_regime and cur_regime and prev_regime != cur_regime:
+            sections.append(f"⚠️ 全局闸门切换: {prev_regime} → {cur_regime}")
+
+        # 2) 次日买点预案与当日 T+1 成交/止损/跌停锁死
+        trade_parts: List[str] = []
+        if payload.get("next_day_plans_created", 0) > 0:
+            plans = store.load_pending_plans()
+            plan_txt = "、".join(f"{p.name}({p.code}, ¥{int(p.target_amount)})" for p in plans[:5])
+            trade_parts.append(f"次日待执行预案 {payload['next_day_plans_created']} 笔: {plan_txt}")
+        if payload.get("buy", 0) > 0:
+            trade_parts.append(f"今日模拟建仓 {payload['buy']} 笔")
+        if payload.get("sell", 0) > 0:
+            trade_parts.append(f"今日止损/清仓 {payload['sell']} 笔")
+        if payload.get("sell_locked_limit_down", 0) > 0:
+            trade_parts.append(f"❗跌停锁死未卖出 {payload['sell_locked_limit_down']} 笔")
+        if trade_parts:
+            sections.append("📌 交易与风控动作:\n  " + "\n  ".join(trade_parts))
+
+        # 3) 海外风向标重大异动 + 重点关注池当日新增标的
+        if chain_analyses:
+            chain_txt = "、".join(
+                f"{getattr(a.theme, 'value', a.theme)}({getattr(a.expectation_gap, 'value', a.expectation_gap)})"
+                for a in chain_analyses[:5]
+            )
+            sections.append(f"🌐 海外风向标异动({len(chain_analyses)}): {chain_txt}")
+
+        prev_focus_codes = {e.code for e in prev_entries if e.focus_status == "WAITING_TRIGGER"}
+        new_focus = [e for e in pool_snap.focus_waiting if e.code not in prev_focus_codes]
+        if new_focus:
+            focus_txt = "、".join(
+                f"{e.name}({e.code}/{'卡脖子' if e.is_bottleneck else e.sub_sector}/{e.horizon_tier})"
+                for e in new_focus[:6]
+            )
+            sections.append(f"🎯 重点关注池新增({len(new_focus)}): {focus_txt}")
+
+        if sections:
+            msg = f"【TopDown 盘后战报 · {run_date}】闸门: {cur_regime}\n" + "\n".join(sections)
+            notify_deltachat(msg, debug=debug)
+
+    return payload
 
 
 def main(argv: Optional[List[str]] = None) -> Dict[str, Any]:
