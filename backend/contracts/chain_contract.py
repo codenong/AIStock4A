@@ -40,12 +40,24 @@ class ChainLinkImpact(BaseModel):
         return v.strip()
 
 
+class CyclicalSupplyDemandCheck(BaseModel):
+    sub_sector: str = Field(..., description="强周期细分行业，如油运与集运航运、船舶制造与海工、畜禽养殖与生猪、下游化工与航空")
+    supply_cycle_stage: Literal["深度出清", "温和去化", "平衡震荡", "扩产拥挤"]
+    demand_saturation: Literal["需求匮乏/刚性回补", "需求温和复苏", "需求饱和/过剩"]
+    cyclical_verdict: str = Field(..., min_length=6, description="结合供给出清与当前需求饱和度的周期综合结论")
+
+
 class ChainAnalysisOutput(BaseModel):
     theme: GlobalTheme
+    source_type: str = Field(default="market_trigger", description="market_trigger | polymarket_scenario")
     event_summary: str = Field(..., min_length=10)
     expectation_gap: Literal["结构性重估(难以一次充分定价)", "新变量首次出现", "趋势超预期加速", "预期反转", "利好出尽/已知消化"]
     impact_source: Literal["供给端冲击", "需求端扩张", "风险溢价重估"]
     chain_impacts: List[ChainLinkImpact] = Field(..., min_length=1)
+    cyclical_assessments: List[CyclicalSupplyDemandCheck] = Field(
+        default_factory=list,
+        description="若涉及航运、造船、养殖、化工等强周期行业，必须给出供给拥挤/出清与当前需求饱和度交叉评估",
+    )
     falsification_signals: List[str] = Field(
         ..., min_length=1, description="后续若出现哪些信号则说明本逻辑证伪"
     )
@@ -58,6 +70,8 @@ class ChainAnalysisOutput(BaseModel):
 STANDARD_SUB_SECTORS = [
     "油气开采与油服",
     "油运与集运航运",
+    "船舶制造与海工",
+    "畜禽养殖与生猪",
     "黄金与贵金属",
     "下游化工与航空",
     "特高压与电网变压器",
@@ -79,6 +93,7 @@ CHAIN_SYSTEM_PROMPT = """你是一位服务于 A 股趋势与事件驱动交易�
    - mid（中期）：重塑区域格局、特定国家政治/资源供应链或行业半年至1年景气周期的事件（例如：美国抓捕马杜罗这类区域政局突变、阶段性制裁/关税切换）。
    - short（短期）：仅影响数天至数周的情绪脉冲、单一数据预期差或短暂事件扰动，此时才重点警惕“利好出尽/已知消化”。
 2. 【行业与产业链传导穿透】：先锁定直接受影响的核心行业，再由大到小覆盖“上游资源与核心设备 -> 中游制造与研发 -> 下游应用与运营 -> 替代品与受损方”，评估每个环节受影响的大小、驱动类型与“卡脖子环节”。
+   - 若涉及强周期行业（如航运、造船、养殖、化工等），必须在 cyclical_assessments 中明确评估【供给侧处于深度出清/扩产拥挤】与【当前市场需求处于匮乏回补/饱和过剩】：只有“出清+需求不饱和”才具强周期弹性；若扩产拥挤且需求已饱和，必须提示周期下行风险。
 3. 严禁输出任何 A 股公司名称或股票代码！sub_sector 必须从系统给定的标准细分环节列表中选取。
 4. 必须给出明确的“证伪条件（Pre-mortem）”，说明未来出现什么反向信号时该逻辑失效。
 5. 只输出合法的 JSON，不要包含 Markdown 代码块或多余解释，字符串内部禁止出现未转义的英文双引号。"""

@@ -57,6 +57,7 @@ def get_overview_payload(data_root: Optional[Path] = None) -> Dict[str, Any]:
     whitelist = _read_json(td_dir / "strategic_whitelist.json", [])
     chain_analyses = _read_json(td_dir / "chain_analyses.json", [])
     domestic_audits = _read_json(td_dir / "domestic_audits.json", [])
+    polymarket_plans = _read_json(td_dir / "polymarket_plans.json", [])
 
     # 计算当前全局市场闸门状态
     breadth = load_breadth_from_sentiment(
@@ -82,6 +83,7 @@ def get_overview_payload(data_root: Optional[Path] = None) -> Dict[str, Any]:
             "auto_pool": auto_pool,
             "chain_analyses": chain_analyses,
             "domestic_audits": domestic_audits,
+            "polymarket_plans": polymarket_plans,
             "strategic_whitelist": whitelist,
             "pending_plans": pending_plans,
             "positions": positions,

@@ -116,6 +116,14 @@
       <div id="chainList"></div>
     </div>
 
+    <div class="panel">
+      <h2>
+        <span>🌍 Polymarket 世界级事件前瞻预案</span>
+        <span id="pmCount" class="badge badge-amber">0</span>
+      </h2>
+      <div id="pmList"></div>
+    </div>
+
     <div class="grid-2">
       <div class="panel">
         <h2>
@@ -253,11 +261,39 @@
               <thead><tr><th>环节</th><th>细分板块</th><th>方向</th><th>周期/驱动</th><th>传导机制</th></tr></thead>
               <tbody>${rows}</tbody>
             </table>
+            ${(c.cyclical_assessments && c.cyclical_assessments.length) ? `
+              <div style="margin-top:8px;font-size:12px;">
+                <strong>强周期供需与出清评估：</strong>
+                ${c.cyclical_assessments.map(cy => `<span class="badge badge-amber" style="margin-right:6px;">${cy.sub_sector}: ${cy.supply_cycle_stage} × ${cy.demand_saturation}</span><span>${cy.cyclical_verdict}</span>`).join("<br/>")}
+              </div>` : ''}
             <div class="item-meta" style="margin-top:8px;"><strong>前瞻催化：</strong>${cats}</div>
             <div class="item-meta"><strong>证伪条件：</strong>${fals}</div>
           </div>
         `;
       }).join("") : '<div class="empty">暂无 AI 产业链推演结果（请点击右上角“强制运行一次”）</div>';
+
+      const pmPlans = data.polymarket_plans || [];
+      document.getElementById("pmCount").textContent = pmPlans.length;
+      document.getElementById("pmList").innerHTML = pmPlans.length ? pmPlans.map(item => {
+        const ev = item.event || {};
+        const an = item.analysis;
+        const probPct = ((ev.yes_probability || 0) * 100).toFixed(1);
+        const body = an ? `
+          <div style="font-size:13px;margin:8px 0;color:#e2e8f0;">${an.event_summary}</div>
+          <div class="item-meta"><strong>预期差定性：</strong>${an.expectation_gap} · <strong>主要传导：</strong>${(an.chain_impacts||[]).map(x => x.sub_sector + '(' + x.direction + '/' + x.primary_horizon + ')').join('、')}</div>
+          ${(an.cyclical_assessments && an.cyclical_assessments.length) ? `<div class="item-meta"><strong>强周期评估：</strong>${an.cyclical_assessments.map(cy => cy.sub_sector + '[' + cy.supply_cycle_stage + '×' + cy.demand_saturation + ']').join('；')}</div>` : ''}
+          <div class="item-meta"><strong>证伪条件：</strong>${(an.falsification_signals||[]).join('；')}</div>
+        ` : '<div class="item-meta">暂未生成情景推演</div>';
+        return `
+          <div class="item-card open">
+            <div class="item-head">
+              <span class="item-title">${ev.title || '-'}</span>
+              <div><span class="badge badge-amber">隐含概率 ${probPct}%</span> <span class="badge badge-blue">24h量 $${Math.round(ev.volume_24h||0).toLocaleString()}</span></div>
+            </div>
+            ${body}
+          </div>
+        `;
+      }).join("") : '<div class="empty">暂无 Polymarket 世界级前瞻预案</div>';
 
       const pool = data.auto_pool || {};
       const focus = pool.focus_waiting || [];
