@@ -364,7 +364,7 @@
       const focus = pool.focus_waiting || [];
       document.getElementById("focusCount").textContent = focus.length;
       document.getElementById("focusList").innerHTML = focus.length
-        ? focus.map(i => renderCard(i, true)).join("")
+        ? focus.map(i => renderCard(i, false)).join("")
         : '<div class="empty">暂无等待事件触发的重点标的（请先运行一次盘后管道并生成 chain_analyses.json）</div>';
 
       const heldProt = pool.held_protected || [];
