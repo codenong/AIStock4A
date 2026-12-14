@@ -88,6 +88,24 @@ TIERED_WATCH_EVENTS: List[WatchEventSpec] = [
         theme=GlobalTheme.GEOPOLITICS,
         query="US nonfarm payrolls jobs report unemployment rate",
     ),
+    WatchEventSpec(
+        event_id="biotech_gene_breakthrough",
+        title="基因编辑与底层生物技术突破",
+        horizon_tier="long",
+        category="技术范式",
+        theme=GlobalTheme.BIOPHARMA_GENE,
+        query="CRISPR gene editing cell therapy breakthrough",
+        domains=["endpts.com", "statnews.com", "nature.com", "fiercebiotech.com"],
+    ),
+    WatchEventSpec(
+        event_id="fda_approval_biotech_bd",
+        title="FDA 重磅审批与跨国药企 BD 交易",
+        horizon_tier="mid",
+        category="临床商业化",
+        theme=GlobalTheme.BIOPHARMA_GENE,
+        query="FDA approval Phase 3 clinical trial biotech licensing deal",
+        domains=["endpts.com", "statnews.com", "fiercebiotech.com", "fiercepharma.com", "fda.gov"],
+    ),
 ]
 
 
@@ -98,12 +116,15 @@ _EVENT_MATCH_KEYWORDS: Dict[str, tuple[str, ...]] = {
     "regional_war_outbreak": ("war", "military", "missile", "strike", "hormuz", "ceasefire", "iran", "ukraine", "israel"),
     "fed_rate_expectations": ("federal reserve", "fomc", "powell", "interest rate", "rate cut", "rate hike", "fed "),
     "us_nonfarm_payrolls": ("nonfarm", "payrolls", "unemployment", "jobs report", "labor market"),
+    "biotech_gene_breakthrough": ("crispr", "gene editing", "gene therapy", "cell therapy", "base editing", "nature.com"),
+    "fda_approval_biotech_bd": ("fda", "phase 3", "licensing", "biotech", "pharma", "endpts.com", "statnews.com", "fiercebiotech.com"),
 }
 
 BATCH_WATCH_QUERY = (
     "(US presidential election OR US Congress parliament election OR prime minister election) "
     "OR (regional war military escalation OR Strait of Hormuz) "
-    "OR (Federal Reserve FOMC rate cut OR US nonfarm payrolls)"
+    "OR (Federal Reserve FOMC rate cut OR US nonfarm payrolls) "
+    "OR (CRISPR gene editing OR FDA approval Phase 3 biotech licensing)"
 )
 
 
@@ -156,7 +177,7 @@ class HourlyEventTimelineTracker:
         events_map: Dict[str, Any] = state.setdefault("events", {})
         llm = llm_client or OpenAICompatibleLLMClient()
         searcher = search_fn or search_global_news
-        limit = max_events_per_run or int(os.getenv("HOURLY_WATCH_MAX_QUERIES", "6"))
+        limit = max_events_per_run or int(os.getenv("HOURLY_WATCH_MAX_QUERIES", "8"))
 
         now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         now_date = now_iso[:10]
@@ -169,14 +190,14 @@ class HourlyEventTimelineTracker:
         snippets_by_event: Dict[str, List[str]] = {s.event_id: [] for s in specs}
 
         if batch_mode:
-            merged_domains = ["reuters.com", "apnews.com", "ft.com", "bloomberg.com"]
+            merged_domains = ["reuters.com", "apnews.com", "ft.com", "bloomberg.com", "endpts.com", "statnews.com", "fiercebiotech.com", "nature.com"]
             try:
                 try:
                     batch_snippets = searcher(
                         BATCH_WATCH_QUERY,
                         theme=GlobalTheme.GEOPOLITICS,
                         override_domains=merged_domains,
-                        max_results=10,
+                        max_results=12,
                     )
                 except TypeError:
                     batch_snippets = searcher(

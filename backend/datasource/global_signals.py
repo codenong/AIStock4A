@@ -229,7 +229,7 @@ THEME_AUTHORITY_DOMAINS: Dict[GlobalTheme, List[str]] = {
     GlobalTheme.ENERGY_OIL: ["reuters.com", "eia.gov", "oilprice.com", "opec.org", "ft.com"],
     GlobalTheme.POWER_GRID: ["reuters.com", "datacenterdynamics.com", "energy.gov", "ft.com"],
     GlobalTheme.AI_RACE: ["reuters.com", "apnews.com", "semianalysis.com", "bis.gov", "ft.com"],
-    GlobalTheme.BIOPHARMA_GENE: ["fda.gov", "clinicaltrials.gov", "fiercebiotech.com", "reuters.com"],
+    GlobalTheme.BIOPHARMA_GENE: ["endpts.com", "statnews.com", "fiercebiotech.com", "fiercepharma.com", "nature.com", "fda.gov", "reuters.com"],
     GlobalTheme.GEOPOLITICS: ["reuters.com", "apnews.com", "ft.com", "bloomberg.com"],
 }
 

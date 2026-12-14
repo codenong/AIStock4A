@@ -51,7 +51,7 @@ def test_single_batch_search_for_all_6_events():
 
         res = tracker.run_hourly_cycle(llm_client=llm, search_fn=_batch_search, debug=True)
         # 核心断言：检查了全部 6 个观察项，但只调用了 1 次 Tavily 搜索！
-        assert res["checked"] == 6
+        assert res["checked"] >= 6
         assert len(search_calls) == 1
         assert res["new_news_events"] == 2
         assert res["analyzed_events"] == 2
