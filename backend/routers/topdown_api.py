@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import json
 import os
+import sys
+import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -121,3 +124,41 @@ def topdown_hourly_watch(force: int = Query(default=0)) -> Dict[str, Any]:
         force=bool(force),
     )
     return {"code": 0, "data": res}
+
+_HOURLY_THREAD_LOCK = threading.Lock()
+_HOURLY_THREAD_STARTED = False
+
+
+def _hourly_watch_worker() -> None:
+    interval = max(300, int(os.getenv("HOURLY_WATCH_INTERVAL", "3600")))
+    # 延迟 15 秒等待 uvicorn 启动完毕，随后每小时自动巡检一次
+    time.sleep(15)
+    while True:
+        try:
+            hourly_macro_watch.run_once(
+                data_root=_resolve_data_root(),
+                debug=True,
+            )
+        except Exception as exc:
+            print(f"[WARN] 后台小时级观察巡检异常: {exc}", file=sys.stderr)
+        time.sleep(interval)
+
+
+def start_hourly_watch_background() -> bool:
+    """在 main.py 启动时自动拉起每小时增量巡检后台线程（幂等防重复）。"""
+    global _HOURLY_THREAD_STARTED
+    enabled = os.getenv("HOURLY_WATCH_ENABLED", "1").strip().lower() not in ("0", "false", "no")
+    if not enabled:
+        return False
+    with _HOURLY_THREAD_LOCK:
+        if _HOURLY_THREAD_STARTED:
+            return False
+        t = threading.Thread(target=_hourly_watch_worker, name="hourly-macro-watch", daemon=True)
+        t.start()
+        _HOURLY_THREAD_STARTED = True
+        return True
+
+
+@router.on_event("startup")
+def _on_topdown_startup() -> None:
+    start_hourly_watch_background()
