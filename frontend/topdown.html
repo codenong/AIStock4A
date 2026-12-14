@@ -301,15 +301,23 @@
       document.getElementById("cycCount").textContent = cycRows.length;
       document.getElementById("cycList").innerHTML = cycRows.length ? `
         <table>
-          <thead><tr><th>强周期行业</th><th>供给周期阶段</th><th>当前需求状态</th><th>综合研判</th></tr></thead>
+          <thead><tr><th>强周期行业</th><th>供给周期阶段</th><th>当前需求状态</th><th>核心关注标的</th><th>综合研判</th></tr></thead>
           <tbody>${cycRows.map(cy => {
             const supCls = (cy.supply_cycle_stage === "深度出清" || cy.supply_cycle_stage === "温和去化")
               ? "badge-green" : (cy.supply_cycle_stage === "扩产拥挤" ? "badge-red" : "badge-amber");
-            const demCls = (cy.demand_saturation || "").includes("饱和") ? "badge-red" : "badge-green";
+            const demCls = ((cy.demand_saturation || "").includes("饱和") || (cy.demand_saturation || "").includes("过剩")) ? "badge-red" : "badge-green";
+            const stocks = cy.watch_stocks || [];
+            const stockHtml = stocks.length
+              ? stocks.map(s => {
+                  const stTag = s.weinstein_stage_label ? ` · ${s.weinstein_stage_label}` : "";
+                  return `<span class="badge badge-blue" style="margin:2px 4px 2px 0;" title="${(s.reason||"").replace(/"/g, "&quot;")}">${s.name}(${s.code}${stTag})</span>`;
+                }).join("")
+              : '<span style="color:var(--muted);font-size:12px;">暂不观察（周期未出清或需求过剩）</span>';
             return `<tr>
               <td><strong>${cy.sub_sector}</strong></td>
               <td><span class="badge ${supCls}">${cy.supply_cycle_stage}</span></td>
               <td><span class="badge ${demCls}">${cy.demand_saturation}</span></td>
+              <td>${stockHtml}</td>
               <td style="color:#cbd5e1;">${cy.cyclical_verdict}</td>
             </tr>`;
           }).join("")}</tbody>
