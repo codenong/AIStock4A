@@ -16,7 +16,7 @@ from fastapi import APIRouter, Query
 
 from datasource.local_data_adapter import load_breadth_from_sentiment
 from engines.regime_gate import RegimeGateEngine
-from jobs import topdown_daily
+from jobs import hourly_macro_watch, topdown_daily
 
 router = APIRouter(prefix="/api/topdown", tags=["topdown"])
 
@@ -58,6 +58,7 @@ def get_overview_payload(data_root: Optional[Path] = None) -> Dict[str, Any]:
     chain_analyses = _read_json(td_dir / "chain_analyses.json", [])
     domestic_audits = _read_json(td_dir / "domestic_audits.json", [])
     polymarket_plans = _read_json(td_dir / "polymarket_plans.json", [])
+    event_timeline = _read_json(td_dir / "event_timeline.json", {"updated_at": "", "events": {}})
 
     # 计算当前全局市场闸门状态
     breadth = load_breadth_from_sentiment(
@@ -84,6 +85,7 @@ def get_overview_payload(data_root: Optional[Path] = None) -> Dict[str, Any]:
             "chain_analyses": chain_analyses,
             "domestic_audits": domestic_audits,
             "polymarket_plans": polymarket_plans,
+            "event_timeline": event_timeline,
             "strategic_whitelist": whitelist,
             "pending_plans": pending_plans,
             "positions": positions,
@@ -110,3 +112,12 @@ def topdown_run(
         force=bool(force),
     )
     return {"code": 0, "data": payload}
+
+
+@router.post("/hourly-watch")
+def topdown_hourly_watch(force: int = Query(default=0)) -> Dict[str, Any]:
+    res = hourly_macro_watch.run_once(
+        data_root=_resolve_data_root(),
+        force=bool(force),
+    )
+    return {"code": 0, "data": res}

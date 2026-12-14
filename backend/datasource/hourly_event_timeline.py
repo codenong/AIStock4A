@@ -1,0 +1,245 @@
+"""
+Stage 22: 分级政治/金融观察事件 + 每小时 Tavily 增量时间线推演
+- 分级观察事件：
+  - 长期 (long)：美国总统选举、议会选举、主要国家领导人选举/落选、局部战争爆发
+  - 短期 (short)：美联储调息预期、美国非农数据
+- 每小时增量检索 Tavily：自动去重，仅当出现新进展时，将【历史旧新闻 + 刚发生新进展】按时间线串联，
+  沿用“自上而下（由大到小）”产业链分析框架重新评估预期变化。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+
+from contracts.chain_contract import (
+    CHAIN_SYSTEM_PROMPT,
+    ChainAnalysisOutput,
+    build_chain_prompt,
+    parse_and_validate_chain_output,
+)
+from datasource.global_market_fetcher import OpenAICompatibleLLMClient
+from datasource.global_signals import GlobalTheme, GlobalTriggerEvent, search_global_news
+
+
+@dataclass(frozen=True)
+class WatchEventSpec:
+    event_id: str
+    title: str
+    horizon_tier: str  # "long" | "mid" | "short"
+    category: str      # "政治格局" | "地缘冲突" | "金融宏观"
+    theme: GlobalTheme
+    query: str
+    domains: List[str] = field(default_factory=lambda: ["reuters.com", "apnews.com", "ft.com", "bloomberg.com"])
+
+
+TIERED_WATCH_EVENTS: List[WatchEventSpec] = [
+    WatchEventSpec(
+        event_id="us_presidential_election",
+        title="美国总统选举",
+        horizon_tier="long",
+        category="政治格局",
+        theme=GlobalTheme.GEOPOLITICS,
+        query="US presidential election campaign polls policy",
+    ),
+    WatchEventSpec(
+        event_id="congress_parliament_election",
+        title="美国国会及主要国家议会选举",
+        horizon_tier="long",
+        category="政治格局",
+        theme=GlobalTheme.GEOPOLITICS,
+        query="US Congress midterm OR parliament election majority",
+    ),
+    WatchEventSpec(
+        event_id="foreign_leader_election",
+        title="主要国家领导人选举与政局更迭",
+        horizon_tier="long",
+        category="政治格局",
+        theme=GlobalTheme.GEOPOLITICS,
+        query="prime minister OR president election defeat coalition",
+    ),
+    WatchEventSpec(
+        event_id="regional_war_outbreak",
+        title="局部战争爆发与军事冲突升级",
+        horizon_tier="long",
+        category="地缘冲突",
+        theme=GlobalTheme.ENERGY_OIL,
+        query="regional war outbreak military escalation Strait of Hormuz",
+    ),
+    WatchEventSpec(
+        event_id="fed_rate_expectations",
+        title="美联储调息预期 (FOMC)",
+        horizon_tier="short",
+        category="金融宏观",
+        theme=GlobalTheme.GEOPOLITICS,
+        query="Federal Reserve FOMC interest rate cut hike expectations",
+    ),
+    WatchEventSpec(
+        event_id="us_nonfarm_payrolls",
+        title="美国非农就业数据 (NFP)",
+        horizon_tier="short",
+        category="金融宏观",
+        theme=GlobalTheme.GEOPOLITICS,
+        query="US nonfarm payrolls jobs report unemployment rate",
+    ),
+]
+
+
+def _extract_url_and_title(snippet: str) -> tuple[str, str]:
+    m = re.match(r"^\[([^\]]*)\]\s*(.*)$", snippet.strip())
+    if m:
+        return m.group(1).strip(), m.group(2).strip()
+    return "", snippet.strip()
+
+
+class HourlyEventTimelineTracker:
+    """管理分级观察事件的时间线历史、增量去重检索与串联推演。"""
+
+    def __init__(self, store_path: Path) -> None:
+        self.store_path = store_path
+
+    def load_state(self) -> Dict[str, Any]:
+        if not self.store_path.exists():
+            return {"updated_at": "", "events": {}}
+        try:
+            return json.loads(self.store_path.read_text(encoding="utf-8"))
+        except Exception:
+            return {"updated_at": "", "events": {}}
+
+    def save_state(self, state: Dict[str, Any]) -> None:
+        self.store_path.parent.mkdir(parents=True, exist_ok=True)
+        self.store_path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def run_hourly_cycle(
+        self,
+        *,
+        llm_client: Optional[OpenAICompatibleLLMClient] = None,
+        search_fn: Optional[Callable[..., List[str]]] = None,
+        max_events_per_run: Optional[int] = None,
+        max_timeline_items: int = 12,
+        force: bool = False,
+        debug: bool = False,
+    ) -> Dict[str, Any]:
+        state = self.load_state()
+        events_map: Dict[str, Any] = state.setdefault("events", {})
+        llm = llm_client or OpenAICompatibleLLMClient()
+        searcher = search_fn or search_global_news
+        limit = max_events_per_run or int(os.getenv("HOURLY_WATCH_MAX_QUERIES", "6"))
+
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        now_date = now_iso[:10]
+        checked = 0
+        new_news_events = 0
+        analyzed_events = 0
+
+        for spec in TIERED_WATCH_EVENTS[:limit]:
+            checked += 1
+            rec = events_map.setdefault(
+                spec.event_id,
+                {
+                    "event_id": spec.event_id,
+                    "title": spec.title,
+                    "horizon_tier": spec.horizon_tier,
+                    "category": spec.category,
+                    "theme": spec.theme.value,
+                    "last_checked_at": "",
+                    "seen_keys": [],
+                    "timeline": [],
+                    "latest_analysis": None,
+                },
+            )
+
+            try:
+                raw_snippets = searcher(spec.query, theme=spec.theme, override_domains=spec.domains)
+            except Exception as exc:
+                if debug:
+                    print(f"[WARN] 小时级检索 {spec.title} 失败: {exc}", file=sys.stderr)
+                rec["last_checked_at"] = now_iso
+                continue
+
+            seen = set(rec.get("seen_keys") or [])
+            added: List[Dict[str, str]] = []
+            for snip in raw_snippets:
+                url, text = _extract_url_and_title(snip)
+                dedup_key = url or text[:80]
+                if not dedup_key or dedup_key in seen:
+                    continue
+                seen.add(dedup_key)
+                added.append({"timestamp": now_iso, "url": url, "summary": text, "is_new": True})
+
+            rec["last_checked_at"] = now_iso
+            rec["seen_keys"] = list(seen)[-100:]
+
+            if added:
+                for old in rec["timeline"]:
+                    old["is_new"] = False
+                rec["timeline"].extend(added)
+                rec["timeline"] = rec["timeline"][-max_timeline_items:]
+                new_news_events += 1
+
+            should_analyze = bool(added) or (force and bool(rec["timeline"]))
+            if should_analyze and llm.available:
+                timeline_lines = [
+                    f"[{idx}] ({item['timestamp']}){' [最新发生]' if item.get('is_new') else ' [历史旧闻]'} {item['summary']}"
+                    for idx, item in enumerate(rec["timeline"], 1)
+                ]
+                trig = GlobalTriggerEvent(
+                    symbol=f"WATCH:{spec.event_id}",
+                    name=f"分级观察({spec.horizon_tier}): {spec.title}",
+                    theme=spec.theme,
+                    date=now_date,
+                    close=1.0,
+                    daily_return_pct=0.0,
+                    range_vs_atr=1.0,
+                    vol_ratio=1.0,
+                    direction="UP",
+                    trigger_reasons=[
+                        f"事件分级={spec.horizon_tier} ({spec.category})",
+                        f"本轮新增 {len(added)} 条新闻，时间线共 {len(rec['timeline'])} 条",
+                    ],
+                    strength_score=80.0 if spec.horizon_tier == "long" else 60.0,
+                    suggested_queries=[spec.query],
+                )
+                prompt = (
+                    f"【时间线连续推演模式｜事件分级：{spec.horizon_tier}｜类别：{spec.category}】\n"
+                    f"请像人类资深宏观研究员一样，把下面按时间顺序排列的【历史旧新闻】与【最新发生】串联起来，"
+                    f"判断事态发展是否改变了原有预期（强化加速 / 出现转折 / 预期反转 / 仍难以一次充分定价），"
+                    f"并严格采用由大到小分析链更新受影响行业、产业链各环节及强周期供需评估。\n\n"
+                    + build_chain_prompt(trig, timeline_lines)
+                )
+                try:
+                    if hasattr(llm, "chat_and_validate"):
+                        parsed: ChainAnalysisOutput = llm.chat_and_validate(
+                            CHAIN_SYSTEM_PROMPT,
+                            prompt,
+                            parse_and_validate_chain_output,
+                            max_retries=2,
+                            tag=f"hourly:{spec.horizon_tier}:{spec.event_id}",
+                        )
+                    else:
+                        parsed = parse_and_validate_chain_output(llm.chat_json(CHAIN_SYSTEM_PROMPT, prompt))
+                    rec["latest_analysis"] = parsed.model_dump(mode="json")
+                    analyzed_events += 1
+                except Exception as exc:
+                    print(f"[WARN] 时间线推演 {spec.title} 失败: {exc}", file=sys.stderr)
+
+        state["updated_at"] = now_iso
+        self.save_state(state)
+        if debug:
+            print(
+                f"[DEBUG] 小时级观察事件巡检完成: 检查 {checked} 项 | 发现新进展 {new_news_events} 项 | 触发时间线重估 {analyzed_events} 项",
+                file=sys.stderr,
+            )
+        return {
+            "ok": True,
+            "updated_at": now_iso,
+            "checked": checked,
+            "new_news_events": new_news_events,
+            "analyzed_events": analyzed_events,
+        }
