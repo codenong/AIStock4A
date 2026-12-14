@@ -61,6 +61,7 @@ def get_overview_payload(data_root: Optional[Path] = None) -> Dict[str, Any]:
     chain_analyses = _read_json(td_dir / "chain_analyses.json", [])
     domestic_audits = _read_json(td_dir / "domestic_audits.json", [])
     polymarket_plans = _read_json(td_dir / "polymarket_plans.json", [])
+    cyclical_status = _read_json(td_dir / "cyclical_status.json", [])
     event_timeline = _read_json(td_dir / "event_timeline.json", {"updated_at": "", "events": {}})
 
     # 计算当前全局市场闸门状态
@@ -87,6 +88,11 @@ def get_overview_payload(data_root: Optional[Path] = None) -> Dict[str, Any]:
             "auto_pool": auto_pool,
             "chain_analyses": chain_analyses,
             "domestic_audits": domestic_audits,
+            "cyclical_status": cyclical_status or [
+                dict(cy, source=f"主线:{c.get('theme','')}")
+                for c in chain_analyses
+                for cy in (c.get("cyclical_assessments") or [])
+            ],
             "polymarket_plans": polymarket_plans,
             "event_timeline": event_timeline,
             "strategic_whitelist": whitelist,

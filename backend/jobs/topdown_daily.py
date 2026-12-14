@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional
 from contracts.chain_contract import ChainAnalysisOutput
 from contracts.domestic_sentiment import DomesticSentimentAudit
 from datasource.env_loader import load_dotenv_safe
+from datasource.cyclical_monitor import run_cyclical_sector_monitor
 from datasource.polymarket_radar import PolymarketWorldRadar
 from datasource.global_market_fetcher import (
     OpenAICompatibleLLMClient,
@@ -189,6 +190,13 @@ def run_from_disk(
                 json.dumps([d.model_dump(mode="json") for d in domestic_audits], ensure_ascii=False, indent=2),
                 encoding="utf-8",
             )
+
+    # 2.4 强周期行业（航运/造船/养殖/化工）供需出清专项评估
+    cyc_path = topdown_dir / "cyclical_status.json"
+    if auto_fetch_global and (force or not cyc_path.exists()):
+        cyc_rows = run_cyclical_sector_monitor(date=run_date, llm_client=active_llm, debug=debug)
+        if cyc_rows and not dry_run:
+            cyc_path.write_text(json.dumps(cyc_rows, ensure_ascii=False, indent=2), encoding="utf-8")
 
     # 2.5 Polymarket 世界级事件前瞻预案（独立于常规风向标，不直接触发盲目追买）
     pm_path = topdown_dir / "polymarket_plans.json"

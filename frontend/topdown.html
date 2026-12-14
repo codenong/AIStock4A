@@ -119,6 +119,14 @@
 
     <div class="panel">
       <h2>
+        <span>🔄 强周期行业供需与出清监控（航运 · 造船 · 养殖 · 化工）</span>
+        <span id="cycCount" class="badge badge-amber">0</span>
+      </h2>
+      <div id="cycList"></div>
+    </div>
+
+    <div class="panel">
+      <h2>
         <span>🌍 Polymarket 世界级事件前瞻预案</span>
         <span id="pmCount" class="badge badge-amber">0</span>
       </h2>
@@ -280,6 +288,25 @@
           </div>
         `;
       }).join("") : '<div class="empty">暂无 AI 产业链推演结果（请点击右上角“强制运行一次”）</div>';
+
+      const cycRows = data.cyclical_status || [];
+      document.getElementById("cycCount").textContent = cycRows.length;
+      document.getElementById("cycList").innerHTML = cycRows.length ? `
+        <table>
+          <thead><tr><th>强周期行业</th><th>供给周期阶段</th><th>当前需求状态</th><th>综合研判</th></tr></thead>
+          <tbody>${cycRows.map(cy => {
+            const supCls = (cy.supply_cycle_stage === "深度出清" || cy.supply_cycle_stage === "温和去化")
+              ? "badge-green" : (cy.supply_cycle_stage === "扩产拥挤" ? "badge-red" : "badge-amber");
+            const demCls = (cy.demand_saturation || "").includes("饱和") ? "badge-red" : "badge-green";
+            return `<tr>
+              <td><strong>${cy.sub_sector}</strong></td>
+              <td><span class="badge ${supCls}">${cy.supply_cycle_stage}</span></td>
+              <td><span class="badge ${demCls}">${cy.demand_saturation}</span></td>
+              <td style="color:#cbd5e1;">${cy.cyclical_verdict}</td>
+            </tr>`;
+          }).join("")}</tbody>
+        </table>
+      ` : '<div class="empty">暂无强周期行业评估数据（请点击右上角“强制运行一次”）</div>';
 
       const pmPlans = data.polymarket_plans || [];
       document.getElementById("pmCount").textContent = pmPlans.length;
