@@ -238,6 +238,7 @@ def build_tavily_global_payload(
     query: str,
     theme: Optional[GlobalTheme] = None,
     override_domains: Optional[List[str]] = None,
+    max_results: Optional[int] = None,
 ) -> Dict[str, object]:
     """构造海外权威源专用 Tavily 请求体（与原版 fetch_news.py 的 zh-cn 完全隔离）。"""
     domains_raw = os.getenv("GLOBAL_TAVILY_INCLUDE_DOMAINS", "").strip()
@@ -257,7 +258,7 @@ def build_tavily_global_payload(
         "query": query,
         "topic": "news",
         "time_range": os.getenv("GLOBAL_TAVILY_TIME_RANGE", "day").strip() or "day",
-        "max_results": int(os.getenv("GLOBAL_TAVILY_MAX_RESULTS", "5")),
+        "max_results": int(max_results if max_results is not None else os.getenv("GLOBAL_TAVILY_MAX_RESULTS", "5")),
         "include_raw_content": False,
     }
     lang = os.getenv("GLOBAL_TAVILY_LANGUAGE", "en").strip()
@@ -272,6 +273,7 @@ def search_global_news(
     query: str,
     theme: Optional[GlobalTheme] = None,
     override_domains: Optional[List[str]] = None,
+    max_results: Optional[int] = None,
     timeout: int = 15,
 ) -> List[str]:
     """调用 Tavily 检索海外权威源新闻摘要；未配置 SEARCH_API_KEY 时安全返回空列表。"""
@@ -283,6 +285,7 @@ def search_global_news(
         query=query,
         theme=theme,
         override_domains=override_domains,
+        max_results=max_results,
     )
     req = urllib.request.Request(
         "https://api.tavily.com/search",

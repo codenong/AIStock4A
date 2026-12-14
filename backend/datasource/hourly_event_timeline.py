@@ -91,6 +91,32 @@ TIERED_WATCH_EVENTS: List[WatchEventSpec] = [
 ]
 
 
+_EVENT_MATCH_KEYWORDS: Dict[str, tuple[str, ...]] = {
+    "us_presidential_election": ("presidential", "white house", "president election", "trump", "harris", "vance"),
+    "congress_parliament_election": ("congress", "senate", "house of representatives", "midterm", "parliament"),
+    "foreign_leader_election": ("prime minister", "chancellor", "coalition", "snap election", "opposition"),
+    "regional_war_outbreak": ("war", "military", "missile", "strike", "hormuz", "ceasefire", "iran", "ukraine", "israel"),
+    "fed_rate_expectations": ("federal reserve", "fomc", "powell", "interest rate", "rate cut", "rate hike", "fed "),
+    "us_nonfarm_payrolls": ("nonfarm", "payrolls", "unemployment", "jobs report", "labor market"),
+}
+
+BATCH_WATCH_QUERY = (
+    "(US presidential election OR US Congress parliament election OR prime minister election) "
+    "OR (regional war military escalation OR Strait of Hormuz) "
+    "OR (Federal Reserve FOMC rate cut OR US nonfarm payrolls)"
+)
+
+
+def _match_watch_events(text: str, specs: List[WatchEventSpec]) -> List[WatchEventSpec]:
+    low = f" {text.lower()} "
+    matched: List[WatchEventSpec] = []
+    for spec in specs:
+        kws = _EVENT_MATCH_KEYWORDS.get(spec.event_id, ())
+        if any(kw in low for kw in kws):
+            matched.append(spec)
+    return matched
+
+
 def _extract_url_and_title(snippet: str) -> tuple[str, str]:
     m = re.match(r"^\[([^\]]*)\]\s*(.*)$", snippet.strip())
     if m:
@@ -138,7 +164,44 @@ class HourlyEventTimelineTracker:
         new_news_events = 0
         analyzed_events = 0
 
-        for spec in TIERED_WATCH_EVENTS[:limit]:
+        specs = TIERED_WATCH_EVENTS[:limit]
+        batch_mode = os.getenv("HOURLY_WATCH_BATCH_MODE", "1").strip().lower() not in ("0", "false", "no")
+        snippets_by_event: Dict[str, List[str]] = {s.event_id: [] for s in specs}
+
+        if batch_mode:
+            merged_domains = ["reuters.com", "apnews.com", "ft.com", "bloomberg.com"]
+            try:
+                try:
+                    batch_snippets = searcher(
+                        BATCH_WATCH_QUERY,
+                        theme=GlobalTheme.GEOPOLITICS,
+                        override_domains=merged_domains,
+                        max_results=10,
+                    )
+                except TypeError:
+                    batch_snippets = searcher(
+                        BATCH_WATCH_QUERY,
+                        theme=GlobalTheme.GEOPOLITICS,
+                        override_domains=merged_domains,
+                    )
+                for snip in batch_snippets:
+                    matched_specs = _match_watch_events(snip, specs)
+                    for ms in matched_specs:
+                        snippets_by_event[ms.event_id].append(snip)
+            except Exception as exc:
+                if debug:
+                    print(f"[WARN] 小时级合并检索失败: {exc}", file=sys.stderr)
+        else:
+            for spec in specs:
+                try:
+                    snippets_by_event[spec.event_id] = searcher(
+                        spec.query, theme=spec.theme, override_domains=spec.domains
+                    )
+                except Exception as exc:
+                    if debug:
+                        print(f"[WARN] 小时级检索 {spec.title} 失败: {exc}", file=sys.stderr)
+
+        for spec in specs:
             checked += 1
             rec = events_map.setdefault(
                 spec.event_id,
@@ -154,14 +217,7 @@ class HourlyEventTimelineTracker:
                     "latest_analysis": None,
                 },
             )
-
-            try:
-                raw_snippets = searcher(spec.query, theme=spec.theme, override_domains=spec.domains)
-            except Exception as exc:
-                if debug:
-                    print(f"[WARN] 小时级检索 {spec.title} 失败: {exc}", file=sys.stderr)
-                rec["last_checked_at"] = now_iso
-                continue
+            raw_snippets = snippets_by_event.get(spec.event_id, [])
 
             seen = set(rec.get("seen_keys") or [])
             added: List[Dict[str, str]] = []

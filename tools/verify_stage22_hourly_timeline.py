@@ -54,7 +54,7 @@ def test_tiered_events_and_hourly_timeline_dedup():
 
         # 第 1 小时：发现 1 条旧闻
         def _search_hour1(q, **kwargs):
-            return ["[https://reuters.com/1] Initial election poll shows tight race"]
+            return ["[https://reuters.com/1] Initial presidential election poll shows tight race"]
 
         r1 = tracker.run_hourly_cycle(llm_client=llm, search_fn=_search_hour1, max_events_per_run=1)
         assert r1["new_news_events"] == 1 and r1["analyzed_events"] == 1
@@ -67,8 +67,8 @@ def test_tiered_events_and_hourly_timeline_dedup():
         # 第 3 小时：出现刚发生的新闻 -> 把[历史旧闻]和[最新发生]按时间线一起喂给 LLM
         def _search_hour3(q, **kwargs):
             return [
-                "[https://reuters.com/1] Initial election poll shows tight race",
-                "[https://reuters.com/2] Breaking: Key swing state shift changes policy outlook",
+                "[https://reuters.com/1] Initial presidential election poll shows tight race",
+                "[https://reuters.com/2] Breaking: Presidential election swing state shift changes policy outlook",
             ]
 
         r3 = tracker.run_hourly_cycle(llm_client=llm, search_fn=_search_hour3, max_events_per_run=1)
