@@ -153,21 +153,35 @@ def _hourly_watch_worker() -> None:
             if (custom_interval is not None and custom_interval != 3600)
             else _seconds_until_next_hour()
         )
+        next_dt = (datetime.now() + timedelta(seconds=wait_sec)).strftime("%Y-%m-%d %H:%M:%S")
+        print(
+            f"[hourly-macro-watch] 等待下一次触发: {next_dt} (约 {int(wait_sec)} 秒后)",
+            file=sys.stderr,
+            flush=True,
+        )
         time.sleep(wait_sec)
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        print(f"[hourly-macro-watch] {now_str} 开始执行整点巡检...", file=sys.stderr, flush=True)
         try:
-            hourly_macro_watch.run_once(
+            res = hourly_macro_watch.run_once(
                 data_root=_resolve_data_root(),
                 debug=True,
             )
+            print(
+                f"[hourly-macro-watch] 巡检完成: {res}",
+                file=sys.stderr,
+                flush=True,
+            )
         except Exception as exc:
-            print(f"[WARN] 后台小时级观察巡检异常: {exc}", file=sys.stderr)
+            print(f"[WARN] 后台小时级观察巡检异常: {exc}", file=sys.stderr, flush=True)
 
 
 def start_hourly_watch_background() -> bool:
-    """在 main.py 启动时自动拉起每小时增量巡检后台线程（幂等防重复）。"""
+    """拉起整点增量巡检后台线程（幂等防重复，兼容 lifespan 与 on_event）。"""
     global _HOURLY_THREAD_STARTED
     enabled = os.getenv("HOURLY_WATCH_ENABLED", "1").strip().lower() not in ("0", "false", "no")
     if not enabled:
+        print("[hourly-macro-watch] 已通过 HOURLY_WATCH_ENABLED=0 禁用", file=sys.stderr, flush=True)
         return False
     with _HOURLY_THREAD_LOCK:
         if _HOURLY_THREAD_STARTED:
@@ -180,4 +194,9 @@ def start_hourly_watch_background() -> bool:
 
 @router.on_event("startup")
 def _on_topdown_startup() -> None:
+    start_hourly_watch_background()
+
+
+# 若 main.py 使用 FastAPI lifespan，@router.on_event("startup") 不会被执行，因此在模块挂载时兜底启动
+if os.getenv("PYTEST_CURRENT_TEST") is None:
     start_hourly_watch_background()
