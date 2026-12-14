@@ -35,6 +35,13 @@ STAGE_LABELS = {
     4: "第4阶段(下跌趋势)",
 }
 
+# 按周期设定未命中冷却缓冲期（交易日）：short 5天 / mid 15天 / long 25天
+HORIZON_COOLDOWN_DAYS = {
+    "short": 5,
+    "mid": 15,
+    "long": 25,
+}
+
 
 @dataclass
 class SectorMemberMeta:
@@ -65,6 +72,8 @@ class PoolEntry:
     catalysts: List[str] = field(default_factory=list)
     falsification_signals: List[str] = field(default_factory=list)
     updated_at: str = ""
+    missed_days: int = 0
+    last_hit_date: str = ""
 
 
 @dataclass
@@ -173,15 +182,12 @@ class AutoPoolManager:
                 pos = held_map[code]
                 status = FocusStatus.ACTIVE_POSITION.value
                 cur_info = f"持仓中（第{pos.holding_days}天，成本 {pos.effective_cost:.2f}，峰值 {pos.peak_rate_pct:+.2f}%）"
-            elif stage in (1, 2):
-                # 仅温斯坦第1阶段(筑底)/第2阶段(上升趋势)进入重点关注，过滤第3/4阶段下跌与滞涨股
+            else:
+                # 真有事件催化时资金不看技术指标，温斯坦仅作参考展示，不阻断进入重点关注
                 status = FocusStatus.WAITING_TRIGGER.value
                 vol_txt = f"量比 {snap.vol_ratio:.2f}x" if snap else "等待量价"
                 cat_txt = f"待触发催化: {wl.catalysts[0]}" if wl.catalysts else "等待盘口突破信号"
-                cur_info = f"{vol_txt} | {cat_txt}"
-            else:
-                status = FocusStatus.WATCHLIST.value
-                cur_info = f"处于第{stage}阶段，暂放常规列表等待企稳回到第1/2阶段（{wl.drive_type}，纯度 {wl.purity_score}）"
+                cur_info = f"{vol_txt} | {cat_txt} (参考:{stage_label})"
 
             entry = PoolEntry(
                 code=code,
@@ -201,6 +207,8 @@ class AutoPoolManager:
                 catalysts=wl.catalysts,
                 falsification_signals=wl.falsification_signals,
                 updated_at=date,
+                missed_days=0,
+                last_hit_date=date,
             )
             kept_codes.add(code)
             self._bucket_entry(snapshot, entry)
@@ -267,8 +275,57 @@ class AutoPoolManager:
             kept_codes.add(code)
             self._bucket_entry(snapshot, entry)
 
-        for old_code in prev_map:
-            if old_code not in kept_codes:
+        # 3.5 冷却缓冲期：short 5天 / mid 15天 / long 25天（明确逻辑证伪或跌入第4阶段时立刻踢出）
+        for old_code, prev in prev_map.items():
+            if old_code in kept_codes:
+                continue
+            snap = domestic_snapshots.get(old_code)
+            stage = snap.weinstein_stage if snap else prev.weinstein_stage
+            stage_label = STAGE_LABELS.get(stage, f"阶段{stage}")
+
+            # 检查是否明确触发「逻辑证伪」或「跌入阶段 4」
+            theme_analysis = analysis_by_theme.get(prev.theme)
+            is_falsified = False
+            if theme_analysis is not None:
+                gap_val = getattr(theme_analysis.expectation_gap, "value", str(theme_analysis.expectation_gap))
+                if gap_val in ("证伪", "逻辑证伪", "利好出尽", "利好出尽/已知消化"):
+                    is_falsified = True
+                for imp in (theme_analysis.chain_impacts or []):
+                    if imp.sub_sector == prev.sub_sector and imp.direction == "利空":
+                        is_falsified = True
+                        break
+
+            if is_falsified or (snap is not None and stage == 4):
+                snapshot.auto_removed_codes.append(old_code)
+                continue
+
+            new_missed = prev.missed_days if prev.updated_at == date else (prev.missed_days + 1)
+            cooldown = HORIZON_COOLDOWN_DAYS.get(prev.horizon_tier, 15)
+            if new_missed < cooldown:
+                buf_entry = PoolEntry(
+                    code=prev.code,
+                    name=prev.name,
+                    horizon_tier=prev.horizon_tier,
+                    focus_status=prev.focus_status,
+                    has_position=False,
+                    removal_blocked_by_position=False,
+                    theme=prev.theme,
+                    sub_sector=prev.sub_sector,
+                    background_summary=prev.background_summary,
+                    current_info=f"[冷却缓冲 {new_missed}/{cooldown}天] 逻辑未证伪，保留观察（参考:{stage_label}）",
+                    weinstein_stage=stage,
+                    weinstein_stage_label=stage_label,
+                    is_bottleneck=prev.is_bottleneck,
+                    purity_score=prev.purity_score,
+                    catalysts=list(prev.catalysts),
+                    falsification_signals=list(prev.falsification_signals),
+                    updated_at=date,
+                    missed_days=new_missed,
+                    last_hit_date=prev.last_hit_date or prev.updated_at,
+                )
+                kept_codes.add(old_code)
+                self._bucket_entry(snapshot, buf_entry)
+            else:
                 snapshot.auto_removed_codes.append(old_code)
 
         # 结合强周期出清状态、long 长期定性与卡脖子纯度排序
@@ -284,6 +341,7 @@ class AutoPoolManager:
 
         snapshot.focus_waiting.sort(
             key=lambda e: (
+                e.missed_days == 0,
                 e.is_bottleneck,
                 e.sub_sector in favorable_cyclical,
                 e.horizon_tier == "long",
@@ -314,11 +372,12 @@ class AutoPoolManager:
             return []
         raw = json.loads(path.read_text(encoding="utf-8"))
         entries: List[PoolEntry] = []
+        valid_fields = set(PoolEntry.__dataclass_fields__.keys())
         for item in raw.get("focus_waiting", []):
-            entries.append(PoolEntry(**item))
+            entries.append(PoolEntry(**{k: v for k, v in item.items() if k in valid_fields}))
         for item in raw.get("held_protected", []):
-            entries.append(PoolEntry(**item))
+            entries.append(PoolEntry(**{k: v for k, v in item.items() if k in valid_fields}))
         for tier_items in raw.get("watchlist_by_horizon", {}).values():
             for item in tier_items:
-                entries.append(PoolEntry(**item))
+                entries.append(PoolEntry(**{k: v for k, v in item.items() if k in valid_fields}))
         return entries
