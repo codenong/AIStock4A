@@ -47,6 +47,36 @@ BACKEND_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DATA_ROOT = BACKEND_ROOT / "data"
 
 
+
+
+def _merge_timeline_analyses(
+    base_analyses: List[ChainAnalysisOutput],
+    timeline_path: Path,
+) -> List[ChainAnalysisOutput]:
+    merged = list(base_analyses)
+    if not timeline_path.exists():
+        return merged
+    try:
+        raw = json.loads(timeline_path.read_text(encoding="utf-8"))
+        events = raw.get("events") or {}
+        seen = {(a.theme.value, a.event_summary) for a in merged}
+        for ev in events.values():
+            an = ev.get("latest_analysis")
+            if not an:
+                continue
+            try:
+                parsed = ChainAnalysisOutput.model_validate(an)
+            except Exception:
+                continue
+            key = (parsed.theme.value, parsed.event_summary)
+            if key not in seen:
+                merged.append(parsed)
+                seen.add(key)
+    except Exception:
+        pass
+    return merged
+
+
 def run(
     *,
     date: str,
@@ -143,10 +173,13 @@ def run_from_disk(
                     encoding="utf-8",
                 )
 
+    # 1.5 合并小时级观察事件时间线推演（如生物科技/核聚变/政治宏观新进展）
+    pool_analyses = _merge_timeline_analyses(chain_analyses, topdown_dir / "event_timeline.json")
+
     # 2. 构建候选池：优先读取手工 universe.json；否则由 LLM 动态映射A股标的 + 本地/在线K线实测校验
     universe = load_universe(topdown_dir / "universe.json")
     enriched_klines = dict(klines_raw)
-    if not universe and chain_analyses:
+    if not universe and pool_analyses:
         dyn_path = topdown_dir / "dynamic_candidates.json"
         candidates: List[SectorMemberMeta] = []
         if not force and dyn_path.exists():
@@ -155,7 +188,7 @@ def run_from_disk(
             except Exception:
                 candidates = []
         if auto_fetch_global and (force or not candidates):
-            candidates = discover_ashare_candidates_via_llm(chain_analyses, llm_client=active_llm)
+            candidates = discover_ashare_candidates_via_llm(pool_analyses, llm_client=active_llm)
             if candidates and not dry_run:
                 dyn_path.write_text(
                     json.dumps([asdict(c) for c in candidates], ensure_ascii=False, indent=2),
@@ -193,7 +226,13 @@ def run_from_disk(
 
     # 2.4 强周期行业（航运/造船/养殖/化工）供需出清专项评估
     cyc_path = topdown_dir / "cyclical_status.json"
-    if auto_fetch_global and (force or not cyc_path.exists()):
+    cyc_rows = []
+    if cyc_path.exists() and not force:
+        try:
+            cyc_rows = json.loads(cyc_path.read_text(encoding="utf-8"))
+        except Exception:
+            cyc_rows = []
+    if auto_fetch_global and (force or not cyc_rows):
         cyc_rows = run_cyclical_sector_monitor(date=run_date, llm_client=active_llm, debug=debug)
         if cyc_rows and not dry_run:
             cyc_path.write_text(json.dumps(cyc_rows, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -239,8 +278,9 @@ def run_from_disk(
         previous_entries=prev_entries,
         positions=store.load_positions(),
         universe=universe,
-        chain_analyses=chain_analyses,
+        chain_analyses=pool_analyses,
         domestic_snapshots=snaps_by_code,
+        cyclical_status=cyc_rows,
     )
     if not dry_run:
         pool_mgr.save_snapshot(pool_snap, topdown_dir / "auto_pool.json")

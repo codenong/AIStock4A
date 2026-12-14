@@ -143,6 +143,7 @@ class AutoPoolManager:
         universe: List[StockProfile],
         chain_analyses: List[ChainAnalysisOutput],
         domestic_snapshots: Dict[str, DomesticStockSnapshot],
+        cyclical_status: Optional[List[dict]] = None,
     ) -> AutoPoolSnapshot:
         held_map: Dict[str, PositionState] = {p.code: p for p in positions}
         prev_map: Dict[str, PoolEntry] = {e.code: e for e in previous_entries}
@@ -172,15 +173,15 @@ class AutoPoolManager:
                 pos = held_map[code]
                 status = FocusStatus.ACTIVE_POSITION.value
                 cur_info = f"持仓中（第{pos.holding_days}天，成本 {pos.effective_cost:.2f}，峰值 {pos.peak_rate_pct:+.2f}%）"
-            elif wl.catalysts or stage in (1, 2):
-                # 有明确待触发催化，或处于第1/2阶段准备突破 -> 重点关注：等待事件触发
+            elif stage in (1, 2):
+                # 仅温斯坦第1阶段(筑底)/第2阶段(上升趋势)进入重点关注，过滤第3/4阶段下跌与滞涨股
                 status = FocusStatus.WAITING_TRIGGER.value
                 vol_txt = f"量比 {snap.vol_ratio:.2f}x" if snap else "等待量价"
                 cat_txt = f"待触发催化: {wl.catalysts[0]}" if wl.catalysts else "等待盘口突破信号"
                 cur_info = f"{vol_txt} | {cat_txt}"
             else:
                 status = FocusStatus.WATCHLIST.value
-                cur_info = f"常规跟踪中（{wl.drive_type}，纯度 {wl.purity_score}）"
+                cur_info = f"处于第{stage}阶段，暂放常规列表等待企稳回到第1/2阶段（{wl.drive_type}，纯度 {wl.purity_score}）"
 
             entry = PoolEntry(
                 code=code,
@@ -213,7 +214,7 @@ class AutoPoolManager:
                         continue
                     if imp.sub_sector not in prof.sub_sectors:
                         continue
-                    if prof.code in domestic_snapshots:
+                    if prof.code in domestic_snapshots or prof.avg_turnover_20d_wan > 0:
                         continue
                     entry = PoolEntry(
                         code=prof.code,
@@ -270,8 +271,26 @@ class AutoPoolManager:
             if old_code not in kept_codes:
                 snapshot.auto_removed_codes.append(old_code)
 
-        # 重点关注按卡脖子与纯度排序
-        snapshot.focus_waiting.sort(key=lambda e: (e.is_bottleneck, e.purity_score), reverse=True)
+        # 结合强周期出清状态、long 长期定性与卡脖子纯度排序
+        favorable_cyclical = {
+            str(cy.get("sub_sector") or "")
+            for cy in (cyclical_status or [])
+            if cy.get("supply_cycle_stage") in ("深度出清", "温和去化")
+            and "饱和" not in str(cy.get("demand_saturation") or "")
+        }
+        for entry in snapshot.focus_waiting:
+            if entry.sub_sector in favorable_cyclical:
+                entry.current_info = f"{entry.current_info} | 强周期出清共振"
+
+        snapshot.focus_waiting.sort(
+            key=lambda e: (
+                e.is_bottleneck,
+                e.sub_sector in favorable_cyclical,
+                e.horizon_tier == "long",
+                e.purity_score,
+            ),
+            reverse=True,
+        )
         return snapshot
 
     @staticmethod
