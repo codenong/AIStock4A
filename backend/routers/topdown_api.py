@@ -12,6 +12,7 @@ import os
 import sys
 import threading
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -135,11 +136,24 @@ _HOURLY_THREAD_LOCK = threading.Lock()
 _HOURLY_THREAD_STARTED = False
 
 
+def _seconds_until_next_hour(now: Optional[datetime] = None) -> float:
+    """计算距离下一个整点（:00:00）的秒数，保证巡检时间不依赖服务启动时刻。"""
+    current = now or datetime.now()
+    next_hour = current.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+    return max(1.0, (next_hour - current).total_seconds())
+
+
 def _hourly_watch_worker() -> None:
-    interval = max(300, int(os.getenv("HOURLY_WATCH_INTERVAL", "3600")))
-    # 延迟 15 秒等待 uvicorn 启动完毕，随后每小时自动巡检一次
-    time.sleep(15)
+    raw_interval = os.getenv("HOURLY_WATCH_INTERVAL", "").strip()
+    custom_interval = max(300, int(raw_interval)) if raw_interval else None
+    # 默认严格对齐整点（如 10:00:00、11:00:00）触发，不依赖 uvicorn 启动时间
     while True:
+        wait_sec = (
+            custom_interval
+            if (custom_interval is not None and custom_interval != 3600)
+            else _seconds_until_next_hour()
+        )
+        time.sleep(wait_sec)
         try:
             hourly_macro_watch.run_once(
                 data_root=_resolve_data_root(),
@@ -147,7 +161,6 @@ def _hourly_watch_worker() -> None:
             )
         except Exception as exc:
             print(f"[WARN] 后台小时级观察巡检异常: {exc}", file=sys.stderr)
-        time.sleep(interval)
 
 
 def start_hourly_watch_background() -> bool:
