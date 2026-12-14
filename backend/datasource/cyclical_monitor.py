@@ -1,6 +1,6 @@
 """
 Stage 25 + Stage 34: 强周期行业供需与出清专项监控 (Cyclical Supply-Demand Monitor)
-专门跟踪具有明显“拥挤/出清”周期特征的行业：油运与集运航运、船舶制造与海工、畜禽养殖与生猪、下游化工与航空。
+专门跟踪具有明显“拥挤/出清”周期特征的行业：航运、造船、养殖、化工、煤炭、铜铝工业有色、稀土与小金属。
 结合供给侧出清程度与当前市场需求饱和度，输出独立面板数据 cyclical_status.json，
 并对处于「深度出清/温和去化」且「需求未过剩」的强周期行业自动映射 2~3 只核心A股观察标的。
 """
@@ -29,6 +29,9 @@ CORE_CYCLICAL_SECTORS: List[str] = [
     "船舶制造与海工",
     "畜禽养殖与生猪",
     "下游化工与航空",
+    "煤炭开采与红利",
+    "工业有色(铜与电解铝)",
+    "稀土与小金属(锂/钨/锑)",
 ]
 
 STAGE_LABELS = {
@@ -39,7 +42,7 @@ STAGE_LABELS = {
 }
 
 CYCLICAL_SYSTEM_PROMPT = """你是专注于强周期行业产能周期的A股买方研究员。
-你必须对给定的强周期行业（油运与集运航运、船舶制造与海工、畜禽养殖与生猪、下游化工与航空），
+你必须对给定的全部强周期行业（航运、造船、养殖、化工、煤炭、工业有色铜铝、稀土与小金属），
 严格结合【供给侧拥挤/出清阶段】与【当前市场需求是否饱和/匮乏】做交叉评估。
 只输出合法 JSON 对象：
 {
@@ -174,7 +177,7 @@ def run_cyclical_sector_monitor(
     snippets: List[str] = []
     try:
         snippets = searcher(
-            "(tanker shipping freight rate OR shipbuilding orderbook) OR (China hog breeding capacity OR chemical demand)",
+            "(tanker shipping freight OR shipbuilding orderbook OR China hog breeding) OR (coal price OR copper aluminum supply OR rare earth lithium tungsten)",
             theme=GlobalTheme.ENERGY_OIL,
             override_domains=["reuters.com", "ft.com", "bloomberg.com", "oilprice.com"],
             max_results=6,
@@ -182,7 +185,7 @@ def run_cyclical_sector_monitor(
     except Exception:
         pass
 
-    news_text = "\n".join(f"- {s}" for s in snippets) if snippets else "- （暂无最新外媒摘要，请结合当前全球航运运价、造船在手订单、生猪能繁母猪产能与化工开工率做基准周期评估）"
+    news_text = "\n".join(f"- {s}" for s in snippets) if snippets else "- （暂无最新外媒摘要，请结合当前全球航运运价、造船在手订单、生猪能繁母猪产能、化工开工率、煤炭安监供给与高股息、铜铝资本开支及稀土/锂/钨小金属出清与配额做基准周期评估）"
     user_prompt = (
         f"【评估日期】{date}\n"
         f"【待评估强周期行业】{', '.join(CORE_CYCLICAL_SECTORS)}\n"
