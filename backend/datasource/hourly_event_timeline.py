@@ -106,6 +106,15 @@ TIERED_WATCH_EVENTS: List[WatchEventSpec] = [
         query="FDA approval Phase 3 clinical trial biotech licensing deal",
         domains=["endpts.com", "statnews.com", "fiercebiotech.com", "fiercepharma.com", "fda.gov"],
     ),
+    WatchEventSpec(
+        event_id="applied_physics_math_breakthrough",
+        title="应用物理与计算数学工程突破",
+        horizon_tier="long",
+        category="工程物理与计算",
+        theme=GlobalTheme.POWER_GRID,
+        query="nuclear fusion OR superconductor OR quantum error correction breakthrough",
+        domains=["nature.com", "science.org", "reuters.com", "ft.com"],
+    ),
 ]
 
 
@@ -118,13 +127,15 @@ _EVENT_MATCH_KEYWORDS: Dict[str, tuple[str, ...]] = {
     "us_nonfarm_payrolls": ("nonfarm", "payrolls", "unemployment", "jobs report", "labor market"),
     "biotech_gene_breakthrough": ("crispr", "gene editing", "gene therapy", "cell therapy", "base editing", "nature.com"),
     "fda_approval_biotech_bd": ("fda", "phase 3", "licensing", "biotech", "pharma", "endpts.com", "statnews.com", "fiercebiotech.com"),
+    "applied_physics_math_breakthrough": ("nuclear fusion", "fusion energy", "superconductor", "quantum error", "quantum computing", "tokamak", "science.org"),
 }
 
 BATCH_WATCH_QUERY = (
     "(US presidential election OR US Congress parliament election OR prime minister election) "
     "OR (regional war military escalation OR Strait of Hormuz) "
     "OR (Federal Reserve FOMC rate cut OR US nonfarm payrolls) "
-    "OR (CRISPR gene editing OR FDA approval Phase 3 biotech licensing)"
+    "OR (CRISPR gene editing OR FDA approval Phase 3 biotech licensing) "
+    "OR (nuclear fusion OR superconductor OR quantum error correction)"
 )
 
 
@@ -177,7 +188,7 @@ class HourlyEventTimelineTracker:
         events_map: Dict[str, Any] = state.setdefault("events", {})
         llm = llm_client or OpenAICompatibleLLMClient()
         searcher = search_fn or search_global_news
-        limit = max_events_per_run or int(os.getenv("HOURLY_WATCH_MAX_QUERIES", "8"))
+        limit = max_events_per_run or int(os.getenv("HOURLY_WATCH_MAX_QUERIES", "9"))
 
         now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         now_date = now_iso[:10]
@@ -190,7 +201,7 @@ class HourlyEventTimelineTracker:
         snippets_by_event: Dict[str, List[str]] = {s.event_id: [] for s in specs}
 
         if batch_mode:
-            merged_domains = ["reuters.com", "apnews.com", "ft.com", "bloomberg.com", "endpts.com", "statnews.com", "fiercebiotech.com", "nature.com"]
+            merged_domains = ["reuters.com", "apnews.com", "ft.com", "bloomberg.com", "endpts.com", "statnews.com", "fiercebiotech.com", "nature.com", "science.org"]
             try:
                 try:
                     batch_snippets = searcher(
