@@ -202,9 +202,20 @@
       const cats = (item.catalysts || []).join("；") || "暂无";
       const fals = (item.falsification_signals || []).join("；") || "暂无";
       const val = item.valuation;
-      const oddsCls = val ? (val.odds >= 2.5 ? 'badge-green' : (val.odds >= 1.5 ? 'badge-amber' : 'badge-red')) : '';
-      const valBadge = val ? `<span class="badge ${oddsCls}" title="${val.anchor_note || ''}">赔率 ${val.odds}:1</span>` : '';
-      const valLine = val ? `<div class="item-meta" style="color:#94a3b8;">估值锚: 现价 ${val.price} · 共识底价 ${val.floor_price}(${val.downside_pct >= 0 ? '+' : ''}${val.downside_pct}%) · 中枢 ${val.mid_price}(+${val.upside_pct}%) · ${val.anchor_note || ''}</div>` : '';
+      let valBadge = '';
+      let valLine = '';
+      if (val) {
+        if (val.odds == null) {
+          valBadge = `<span class="badge badge-amber" title="${val.anchor_note || ''}">⚠️ ${val.odds_label || '无盈利底锚'}</span>`;
+          valLine = `<div class="item-meta" style="color:#94a3b8;">估值锚: 现价 ${val.price} · ${val.anchor_note || '暂无大资金盈利底锚'}</div>`;
+        } else {
+          const oddsCls = val.odds >= 2.5 ? 'badge-green' : (val.odds >= 1.5 ? 'badge-amber' : 'badge-red');
+          const upSign = val.upside_pct >= 0 ? '+' : '';
+          const dnSign = val.downside_pct >= 0 ? '+' : '';
+          valBadge = `<span class="badge ${oddsCls}" title="${val.anchor_note || ''}">赔率 ${val.odds}:1</span>`;
+          valLine = `<div class="item-meta" style="color:#94a3b8;">估值锚: 现价 ${val.price} · 共识底价 ${val.floor_price}(${dnSign}${val.downside_pct}%) · 中枢 ${val.mid_price}(${upSign}${val.upside_pct}%) · ${val.anchor_note || ''}</div>`;
+        }
+      }
       return `
         <div class="item-card ${defaultOpen ? 'open' : ''}">
           <div class="item-summary" style="cursor:pointer;" onclick="this.parentElement.classList.toggle('open')">
@@ -314,13 +325,22 @@
                   const v = s.valuation;
                   let vHtml = "";
                   if (v) {
-                    const oCls = v.odds >= 2.5 ? "badge-green" : (v.odds >= 1.5 ? "badge-amber" : "badge-red");
                     const divStr = v.dividend_yield_pct != null ? ` · 股息${v.dividend_yield_pct}%` : "";
                     const pbStr = v.pb != null ? ` · PB ${v.pb}` : "";
-                    vHtml = `<div style="font-size:11px;color:#cbd5e1;margin:2px 0 6px 2px;" title="${(v.anchor_note||"").replace(/"/g, "&quot;")}">` +
-                      `<span class="badge ${oCls}" style="font-size:11px;padding:1px 6px;">赔率 ${v.odds}:1 (${v.odds_label})</span> ` +
-                      `现价 ${v.price} | 底价 ${v.floor_price}(${v.downside_pct >= 0 ? '+' : ''}${v.downside_pct}%) | 中枢 ${v.mid_price}(+${v.upside_pct}%)${pbStr}${divStr}` +
-                      `</div>`;
+                    if (v.odds == null) {
+                      vHtml = `<div style="font-size:11px;color:#cbd5e1;margin:2px 0 6px 2px;" title="${(v.anchor_note||"").replace(/"/g, "&quot;")}">` +
+                        `<span class="badge badge-amber" style="font-size:11px;padding:1px 6px;">⚠️ ${v.odds_label || '无盈利底锚'}</span> ` +
+                        `现价 ${v.price}${pbStr}${divStr} · ${v.anchor_note || ''}` +
+                        `</div>`;
+                    } else {
+                      const oCls = v.odds >= 2.5 ? "badge-green" : (v.odds >= 1.5 ? "badge-amber" : "badge-red");
+                      const upSign = v.upside_pct >= 0 ? '+' : '';
+                      const dnSign = v.downside_pct >= 0 ? '+' : '';
+                      vHtml = `<div style="font-size:11px;color:#cbd5e1;margin:2px 0 6px 2px;" title="${(v.anchor_note||"").replace(/"/g, "&quot;")}">` +
+                        `<span class="badge ${oCls}" style="font-size:11px;padding:1px 6px;">赔率 ${v.odds}:1 (${v.odds_label})</span> ` +
+                        `现价 ${v.price} | 底价 ${v.floor_price}(${dnSign}${v.downside_pct}%) | 中枢 ${v.mid_price}(${upSign}${v.upside_pct}%)${pbStr}${divStr}` +
+                        `</div>`;
+                    }
                   }
                   return `<div><span class="badge badge-blue" style="margin:2px 4px 2px 0;" title="${(s.reason||"").replace(/"/g, "&quot;")}">${s.name}(${s.code}${stTag})</span>${vHtml}</div>`;
                 }).join("")

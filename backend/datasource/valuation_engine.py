@@ -170,14 +170,38 @@ def compute_institutional_odds(
         floor_price = dps / 0.05
         mid_price = dps / 0.035
         anchor_note = f"5.0%股息率底 · 3.5%中枢(当前股息{dividend_yield_pct:.2f}%)"
-    elif model == "growth" and eps_ttm and eps_ttm > 0 and valid_closes:
-        # 成长制造：用历史保守 PE 15% 分位作去泡沫底，50% 分位作合理中枢
-        pe_series = [c / eps_ttm for c in valid_closes]
-        pe_p15 = max(8.0, _percentile(pe_series, 0.15))
-        pe_p50 = max(pe_p15 * 1.25, _percentile(pe_series, 0.50))
-        floor_price = eps_ttm * pe_p15
-        mid_price = eps_ttm * pe_p50
-        anchor_note = f"保守PE{pe_p15:.1f}x作底 · 中枢PE{pe_p50:.1f}x"
+    elif model == "growth":
+        # 成长制造：严禁亏损/微利时降级套用重资产 PB 底；且对历史 PE 施加去泡沫上限约束
+        if not eps_ttm or eps_ttm <= 0 or (pe_ttm is not None and pe_ttm > 120):
+            return {
+                "code": normalize_ashare_code(code),
+                "name": name,
+                "date": date or datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+                "valuation_model": model,
+                "price": round(cur_price, 2),
+                "pb": pb,
+                "pb_percentile": None,
+                "pe_ttm": pe_ttm,
+                "dividend_yield_pct": dividend_yield_pct,
+                "price_pos_pct": price_pos_pct,
+                "drawdown_from_high_pct": drawdown_from_high_pct,
+                "floor_price": None,
+                "downside_pct": None,
+                "mid_price": None,
+                "upside_pct": None,
+                "odds": None,
+                "odds_tier": "NO_FLOOR",
+                "odds_label": "无盈利底锚",
+                "anchor_note": "成长股当前亏损或微利(PE>120/负)，无大资金盈利底锚，谨防下杀",
+            }
+        pe_series = [c / eps_ttm for c in valid_closes] if valid_closes else [pe_ttm]
+        pe_p15_raw = max(8.0, _percentile(pe_series, 0.15))
+        pe_floor = min(22.0, pe_p15_raw)
+        pe_p50_raw = max(pe_floor * 1.25, _percentile(pe_series, 0.50))
+        pe_mid = min(38.0, max(pe_floor * 1.25, pe_p50_raw))
+        floor_price = eps_ttm * pe_floor
+        mid_price = eps_ttm * pe_mid
+        anchor_note = f"去泡沫盈利底(PE {pe_floor:.1f}x) · 合理中枢(PE {pe_mid:.1f}x)"
     elif bps and bps > 0 and valid_closes:
         # 强周期/重资产（或亏损成长股兜底）：历史 PB 15% 分位作重置成本底，50% 分位作均值回归中枢
         pb_series = [c / bps for c in valid_closes]
@@ -336,7 +360,7 @@ def enrich_cyclical_with_valuations(
             if code and code in valuations_map:
                 st["valuation"] = valuations_map[code]
         stocks.sort(
-            key=lambda s: float((s.get("valuation") or {}).get("odds") or -1.0),
+            key=lambda s: float((s.get("valuation") or {}).get("odds")) if (s.get("valuation") or {}).get("odds") is not None else -1.0,
             reverse=True,
         )
     return cyc_rows
