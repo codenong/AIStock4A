@@ -237,7 +237,13 @@ def run_from_disk(
         except Exception:
             cyc_rows = []
     if auto_fetch_global and (force or not cyc_rows):
-        cyc_rows = run_cyclical_sector_monitor(date=run_date, llm_client=active_llm, debug=debug)
+        cyc_rows = run_cyclical_sector_monitor(
+            date=run_date,
+            llm_client=active_llm,
+            prev_cyclical_path=topdown_dir / "cyclical_status.json",
+            valuations_path=topdown_dir / "valuations.json",
+            debug=debug,
+        )
         if cyc_rows and not dry_run:
             cyc_path.write_text(json.dumps(cyc_rows, ensure_ascii=False, indent=2), encoding="utf-8")
 
