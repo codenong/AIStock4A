@@ -205,20 +205,22 @@
       let valBadge = '';
       let valLine = '';
       if (val) {
+        const liqBadge = val.liquidity_tier === 'LOW' ? ` <span class="badge badge-amber" title="20日均成交额 ${val.avg_amount_20d_yi ?? '-'} 亿 / 换手 ${val.turnover_pct ?? '-'}%">💧 低流动性</span>` : '';
+        const liqStr = val.avg_amount_20d_yi != null ? ` · 均额${val.avg_amount_20d_yi}亿` : '';
         if (val.st_risk_level === 'HIGH') {
           valBadge = `<span class="badge badge-red" title="${(val.st_risk_reasons||[]).join('；')}">🚨 疑似ST排雷</span>`;
           valLine = `<div class="item-meta" style="color:#fca5a5;">ST风险预警: 现价 ${val.price} · ${(val.st_risk_reasons||[]).join('；') || val.anchor_note}</div>`;
         } else if (val.odds_tier === 'BELOW_FLOOR_FALLING') {
           const upSign = val.upside_pct >= 0 ? '+' : '';
-          valBadge = `<span class="badge badge-amber" title="${val.anchor_note || ''}">⚠️ ${val.odds_label}</span>`;
-          valLine = `<div class="item-meta" style="color:#fcd34d;">估值锚: 现价 ${val.price} · 已破底(${val.floor_price}) · 距合理中枢 ${val.mid_price}(${upSign}${val.upside_pct}%) · ${val.anchor_note || ''}</div>`;
+          valBadge = `<span class="badge badge-amber" title="${val.anchor_note || ''}">⚠️ ${val.odds_label}</span>${liqBadge}`;
+          valLine = `<div class="item-meta" style="color:#fcd34d;">估值锚: 现价 ${val.price}${liqStr} · 已破底(${val.floor_price}) · 距合理中枢 ${val.mid_price}(${upSign}${val.upside_pct}%) · ${val.anchor_note || ''}</div>`;
         } else if (val.odds_tier === 'BELOW_FLOOR_STABLE') {
           const upSign = val.upside_pct >= 0 ? '+' : '';
-          valBadge = `<span class="badge badge-green" title="${val.anchor_note || ''}">💎 破底企稳 · 距中枢 ${upSign}${val.upside_pct}%</span>`;
-          valLine = `<div class="item-meta" style="color:#86efac;">估值锚: 现价 ${val.price} · 已破底(${val.floor_price}) · 距合理中枢 ${val.mid_price}(${upSign}${val.upside_pct}%) · ${val.anchor_note || ''}</div>`;
+          valBadge = `<span class="badge badge-green" title="${val.anchor_note || ''}">💎 破底企稳 · 距中枢 ${upSign}${val.upside_pct}%</span>${liqBadge}`;
+          valLine = `<div class="item-meta" style="color:#86efac;">估值锚: 现价 ${val.price}${liqStr} · 已破底(${val.floor_price}) · 距合理中枢 ${val.mid_price}(${upSign}${val.upside_pct}%) · ${val.anchor_note || ''}</div>`;
         } else if (val.odds == null) {
-          valBadge = `<span class="badge badge-amber" title="${val.anchor_note || ''}">⚠️ ${val.odds_label || '无盈利底锚'}</span>`;
-          valLine = `<div class="item-meta" style="color:#94a3b8;">估值锚: 现价 ${val.price} · ${val.anchor_note || '暂无大资金盈利底锚'}</div>`;
+          valBadge = `<span class="badge badge-amber" title="${val.anchor_note || ''}">⚠️ ${val.odds_label || '无盈利底锚'}</span>${liqBadge}`;
+          valLine = `<div class="item-meta" style="color:#94a3b8;">估值锚: 现价 ${val.price}${liqStr} · ${val.anchor_note || '暂无大资金盈利底锚'}</div>`;
         } else {
           const oddsCls = val.odds >= 2.5 ? 'badge-green' : (val.odds >= 1.5 ? 'badge-amber' : 'badge-red');
           const upSign = val.upside_pct >= 0 ? '+' : '';
@@ -226,8 +228,8 @@
           const rw = (val.risk_warnings || []);
           const rwBadge = rw.length ? ` <span class="badge badge-amber" title="${rw.join('；')}">⚠️ 负债/解禁警示</span>` : '';
           const rwText = rw.length ? ` · <span style="color:#fcd34d;">${rw.join('；')}</span>` : '';
-          valBadge = `<span class="badge ${oddsCls}" title="${val.anchor_note || ''}">赔率 ${val.odds}:1</span>${rwBadge}`;
-          valLine = `<div class="item-meta" style="color:#94a3b8;">估值锚: 现价 ${val.price} · 共识底价 ${val.floor_price}(${dnSign}${val.downside_pct}%) · 中枢 ${val.mid_price}(${upSign}${val.upside_pct}%) · ${val.anchor_note || ''}${rwText}</div>`;
+          valBadge = `<span class="badge ${oddsCls}" title="${val.anchor_note || ''}">赔率 ${val.odds}:1</span>${liqBadge}${rwBadge}`;
+          valLine = `<div class="item-meta" style="color:#94a3b8;">估值锚: 现价 ${val.price}${liqStr} · 共识底价 ${val.floor_price}(${dnSign}${val.downside_pct}%) · 中枢 ${val.mid_price}(${upSign}${val.upside_pct}%) · ${val.anchor_note || ''}${rwText}</div>`;
         }
       }
       return `
@@ -341,6 +343,8 @@
                   if (v) {
                     const divStr = v.dividend_yield_pct != null ? ` · 股息${v.dividend_yield_pct}%` : "";
                     const pbStr = v.pb != null ? ` · PB ${v.pb}` : "";
+                    const liqStr = v.avg_amount_20d_yi != null ? ` · 均额${v.avg_amount_20d_yi}亿` : "";
+                    const liqBadge = v.liquidity_tier === "LOW" ? ` <span class="badge badge-amber" style="font-size:11px;padding:1px 6px;" title="20日均成交额 ${v.avg_amount_20d_yi ?? '-'} 亿 / 换手 ${v.turnover_pct ?? '-'}%">💧 低流动性</span>` : "";
                     if (v.st_risk_level === "HIGH") {
                       vHtml = `<div style="font-size:11px;color:#fca5a5;margin:2px 0 6px 2px;" title="${(v.st_risk_reasons||[]).join('；').replace(/"/g, '&quot;')}">` +
                         `<span class="badge badge-red" style="font-size:11px;padding:1px 6px;">🚨 疑似ST风险(排除)</span> ` +
@@ -349,19 +353,19 @@
                     } else if (v.odds_tier === "BELOW_FLOOR_FALLING") {
                       const upSign = v.upside_pct >= 0 ? '+' : '';
                       vHtml = `<div style="font-size:11px;color:#fcd34d;margin:2px 0 6px 2px;" title="${(v.anchor_note||"").replace(/"/g, "&quot;")}">` +
-                        `<span class="badge badge-amber" style="font-size:11px;padding:1px 6px;">⚠️ ${v.odds_label}</span> ` +
-                        `现价 ${v.price} | 参考底 ${v.floor_price}(已破) | 距中枢 ${v.mid_price}(${upSign}${v.upside_pct}%)${pbStr}${divStr}` +
+                        `<span class="badge badge-amber" style="font-size:11px;padding:1px 6px;">⚠️ ${v.odds_label}</span>${liqBadge} ` +
+                        `现价 ${v.price} | 参考底 ${v.floor_price}(已破) | 距中枢 ${v.mid_price}(${upSign}${v.upside_pct}%)${pbStr}${divStr}${liqStr}` +
                         `</div>`;
                     } else if (v.odds_tier === "BELOW_FLOOR_STABLE") {
                       const upSign = v.upside_pct >= 0 ? '+' : '';
                       vHtml = `<div style="font-size:11px;color:#86efac;margin:2px 0 6px 2px;" title="${(v.anchor_note||"").replace(/"/g, "&quot;")}">` +
-                        `<span class="badge badge-green" style="font-size:11px;padding:1px 6px;">💎 破底企稳 · 距中枢 ${upSign}${v.upside_pct}%</span> ` +
-                        `现价 ${v.price} | 参考底 ${v.floor_price}(已破) | 距中枢 ${v.mid_price}(${upSign}${v.upside_pct}%)${pbStr}${divStr}` +
+                        `<span class="badge badge-green" style="font-size:11px;padding:1px 6px;">💎 破底企稳 · 距中枢 ${upSign}${v.upside_pct}%</span>${liqBadge} ` +
+                        `现价 ${v.price} | 参考底 ${v.floor_price}(已破) | 距中枢 ${v.mid_price}(${upSign}${v.upside_pct}%)${pbStr}${divStr}${liqStr}` +
                         `</div>`;
                     } else if (v.odds == null) {
                       vHtml = `<div style="font-size:11px;color:#cbd5e1;margin:2px 0 6px 2px;" title="${(v.anchor_note||"").replace(/"/g, "&quot;")}">` +
-                        `<span class="badge badge-amber" style="font-size:11px;padding:1px 6px;">⚠️ ${v.odds_label || '无盈利底锚'}</span> ` +
-                        `现价 ${v.price}${pbStr}${divStr} · ${v.anchor_note || ''}` +
+                        `<span class="badge badge-amber" style="font-size:11px;padding:1px 6px;">⚠️ ${v.odds_label || '无盈利底锚'}</span>${liqBadge} ` +
+                        `现价 ${v.price}${pbStr}${divStr}${liqStr} · ${v.anchor_note || ''}` +
                         `</div>`;
                     } else {
                       const oCls = v.odds >= 2.5 ? "badge-green" : (v.odds >= 1.5 ? "badge-amber" : "badge-red");
@@ -370,8 +374,8 @@
                       const rw = (v.risk_warnings || []);
                       const rwHtml = rw.length ? ` <span class="badge badge-amber" style="font-size:11px;padding:1px 6px;" title="${rw.join('；').replace(/"/g, '&quot;')}">⚠️ ${rw.join('；')}</span>` : '';
                       vHtml = `<div style="font-size:11px;color:#cbd5e1;margin:2px 0 6px 2px;" title="${(v.anchor_note||"").replace(/"/g, "&quot;")}">` +
-                        `<span class="badge ${oCls}" style="font-size:11px;padding:1px 6px;">赔率 ${v.odds}:1 (${v.odds_label})</span>${rwHtml} ` +
-                        `现价 ${v.price} | 底价 ${v.floor_price}(${dnSign}${v.downside_pct}%) | 中枢 ${v.mid_price}(${upSign}${v.upside_pct}%)${pbStr}${divStr}` +
+                        `<span class="badge ${oCls}" style="font-size:11px;padding:1px 6px;">赔率 ${v.odds}:1 (${v.odds_label})</span>${liqBadge}${rwHtml} ` +
+                        `现价 ${v.price} | 底价 ${v.floor_price}(${dnSign}${v.downside_pct}%) | 中枢 ${v.mid_price}(${upSign}${v.upside_pct}%)${pbStr}${divStr}${liqStr}` +
                         `</div>`;
                     }
                   }

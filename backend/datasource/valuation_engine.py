@@ -91,7 +91,7 @@ def fetch_eastmoney_valuation_snapshot(code: str, timeout: float = 6.0) -> Optio
     params = urllib.parse.urlencode(
         {
             "secid": secid,
-            "fields": "f43,f57,f58,f116,f162,f167,f171",
+            "fields": "f43,f48,f57,f58,f116,f162,f167,f168,f171",
             "ut": "fa5fd1943c7b386f172d6893dbfba10b",
         }
     )
@@ -122,6 +122,8 @@ def fetch_eastmoney_valuation_snapshot(code: str, timeout: float = 6.0) -> Optio
         pe_ttm = _num(d.get("f162"), 100.0)
         pb = _num(d.get("f167"), 100.0)
         total_mv_raw = _num(d.get("f116"), 1.0)
+        amount_today_raw = _num(d.get("f48"), 1.0)
+        turnover_pct = _num(d.get("f168"), 100.0)
         # 东方财富 f171 常见为百分比*100 或直接百分比，做安全归一化
         div_raw = _num(d.get("f171"), 1.0)
         dividend_yield_pct = None
@@ -138,6 +140,8 @@ def fetch_eastmoney_valuation_snapshot(code: str, timeout: float = 6.0) -> Optio
             "pb": round(pb, 2) if pb is not None else None,
             "dividend_yield_pct": dividend_yield_pct,
             "total_mv_yi": round(total_mv_raw / 1e8, 2) if total_mv_raw else None,
+            "amount_today_yi": round(amount_today_raw / 1e8, 3) if amount_today_raw is not None else None,
+            "turnover_pct": round(turnover_pct, 2) if turnover_pct is not None else None,
         }
     except Exception:
         return None
@@ -764,16 +768,31 @@ def evaluate_stock_valuation(
     snap_fn = snapshot_fetcher or fetch_eastmoney_valuation_snapshot
     snap = snap_fn(norm) or {}
 
+    bars: List[Any] = []
     close_list: List[float] = [float(c) for c in (closes or []) if c is not None and float(c) > 0]
     if len(close_list) < 60:
         kf = kline_fetcher or fetch_ashare_kline_tencent
         try:
-            bars = kf(norm, 750)
+            bars = kf(norm, 750) or []
             fetched = [float(b[2]) for b in bars if len(b) >= 3 and float(b[2] or 0) > 0]
             if len(fetched) > len(close_list):
                 close_list = fetched
         except Exception:
             pass
+
+    avg_amount_20d_yi: Optional[float] = None
+    if bars:
+        amt_20d: List[float] = []
+        for b in bars[-20:]:
+            if len(b) >= 6:
+                c_val = float(b[2] or 0)
+                v_hand = float(b[5] or 0)
+                if c_val > 0 and v_hand >= 0:
+                    amt_20d.append(c_val * v_hand * 100.0 / 1e8)
+        if amt_20d:
+            avg_amount_20d_yi = round(sum(amt_20d) / len(amt_20d), 2)
+    if avg_amount_20d_yi is None and snap.get("amount_today_yi") is not None:
+        avg_amount_20d_yi = round(float(snap["amount_today_yi"]), 2)
 
     price = float(snap.get("price") or (close_list[-1] if close_list else 0.0))
     if price <= 0:
@@ -847,6 +866,28 @@ def evaluate_stock_valuation(
             if ratio >= 10.0:
                 warnings.append(f"近期巨额解禁({u['free_date']} 解禁{ratio:.1f}%)")
                 break
+        turnover_pct = snap.get("turnover_pct")
+        liquidity_tier: Optional[str] = None
+        if (avg_amount_20d_yi is not None and avg_amount_20d_yi < 0.5) or (
+            turnover_pct is not None and float(turnover_pct) < 0.3
+        ):
+            liquidity_tier = "LOW"
+            amt_part = f"20日均额{avg_amount_20d_yi:.2f}亿" if avg_amount_20d_yi is not None else ""
+            turn_part = f"换手{float(turnover_pct):.2f}%" if turnover_pct is not None else ""
+            detail = "/".join(p for p in (amt_part, turn_part) if p)
+            warnings.append(f"低流动性({detail}，大资金进出困难)")
+        elif avg_amount_20d_yi is not None and avg_amount_20d_yi < 1.5:
+            liquidity_tier = "MEDIUM"
+        elif avg_amount_20d_yi is not None or turnover_pct is not None:
+            liquidity_tier = "HIGH"
+
+        if avg_amount_20d_yi is not None:
+            res["avg_amount_20d_yi"] = avg_amount_20d_yi
+        if turnover_pct is not None:
+            res["turnover_pct"] = round(float(turnover_pct), 2)
+        if liquidity_tier is not None:
+            res["liquidity_tier"] = liquidity_tier
+
         res["risk_warnings"] = warnings
         if risk["st_risk_level"] == "HIGH":
             res["odds"] = 0.0
