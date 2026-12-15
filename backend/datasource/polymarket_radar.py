@@ -119,13 +119,26 @@ def parse_polymarket_events(
     return selected[:max_items]
 
 
+def get_polymarket_max_items(default: int = 5) -> int:
+    """读取环境变量 POLYMARKET_MAX_ITEMS（默认 5 条，安全范围 1~15）。"""
+    raw = os.getenv("POLYMARKET_MAX_ITEMS", "").strip()
+    if not raw:
+        return default
+    try:
+        val = int(raw)
+        return max(1, min(15, val))
+    except Exception:
+        return default
+
+
 class PolymarketWorldRadar:
     """拉取 Polymarket 高成交世界级事件，并输出由大到小前瞻预案分析。"""
 
     def __init__(self, proxy_url: Optional[str] = None) -> None:
         self.opener = _build_quote_opener(proxy_url)
 
-    def fetch_world_events(self, max_items: int = 2) -> List[PolymarketWorldEvent]:
+    def fetch_world_events(self, max_items: Optional[int] = None) -> List[PolymarketWorldEvent]:
+        limit = max_items if max_items is not None else get_polymarket_max_items()
         req = urllib.request.Request(
             GAMMA_EVENTS_URL,
             headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"},
@@ -134,7 +147,7 @@ class PolymarketWorldRadar:
             raw = json.loads(resp.read().decode("utf-8"))
         if not isinstance(raw, list):
             return []
-        return parse_polymarket_events(raw, max_items=max_items)
+        return parse_polymarket_events(raw, max_items=limit)
 
     def build_scenario_plans(
         self,
@@ -142,25 +155,26 @@ class PolymarketWorldRadar:
         date: str,
         llm_client: Optional[OpenAICompatibleLLMClient] = None,
         events: Optional[List[PolymarketWorldEvent]] = None,
-        max_items: int = 2,
+        max_items: Optional[int] = None,
         debug: bool = False,
     ) -> List[Dict[str, Any]]:
         enabled = os.getenv("POLYMARKET_RADAR_ENABLED", "1").strip().lower() not in ("0", "false", "no")
         if not enabled and events is None:
             return []
 
+        limit = max_items if max_items is not None else get_polymarket_max_items()
         llm = llm_client or OpenAICompatibleLLMClient()
         try:
-            world_events = events if events is not None else self.fetch_world_events(max_items=max_items)
+            world_events = events if events is not None else self.fetch_world_events(max_items=limit)
         except Exception as exc:
             print(f"[WARN] 拉取 Polymarket 世界事件失败（已跳过）: {exc}", file=sys.stderr)
             return []
 
         if debug:
-            print(f"[DEBUG] Polymarket 世界级事件筛选完成: {len(world_events)} 个", file=sys.stderr)
+            print(f"[DEBUG] Polymarket 世界级事件筛选完成: {len(world_events)} 个 (上限 {limit})", file=sys.stderr)
 
         plans: List[Dict[str, Any]] = []
-        for ev in world_events[:max_items]:
+        for ev in world_events[:limit]:
             trig = GlobalTriggerEvent(
                 symbol=f"PM:{ev.event_id}",
                 name=f"Polymarket世界事件({ev.title})",
