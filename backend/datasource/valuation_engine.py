@@ -300,7 +300,7 @@ ST_WARN_KEYWORDS = (
 
 
 def fetch_eastmoney_risk_notices(code: str, page_size: int = 25, timeout: float = 6.0) -> List[Dict[str, str]]:
-    """拉取东方财富个股最近公告标题与日期，用于检索 ST/退市/立案/占款等排雷线索。"""
+    """拉取东方财富个股最近公告标题与日期，用于检索审计意见/占款/立案/ST公告线索。"""
     norm = normalize_ashare_code(code)
     if not norm or len(norm) != 8:
         return []
@@ -338,14 +338,84 @@ def fetch_eastmoney_risk_notices(code: str, page_size: int = 25, timeout: float 
         return []
 
 
+def fetch_eastmoney_financial_reports(code: str, page_size: int = 8, timeout: float = 6.0) -> List[Dict[str, Any]]:
+    """拉取东方财富业绩报表 (RPT_LICO_FN_CPD) 最近多期财报营收、归母净利润与 BPS。"""
+    norm = normalize_ashare_code(code)
+    if not norm or len(norm) != 8:
+        return []
+    stock_code = norm[2:]
+    params = urllib.parse.urlencode(
+        {
+            "reportName": "RPT_LICO_FN_CPD",
+            "columns": "SECURITY_CODE,REPORTDATE,TOTAL_OPERATE_INCOME,PARENT_NETPROFIT,BPS",
+            "filter": f'(SECURITY_CODE="{stock_code}")',
+            "pageSize": str(page_size),
+            "sortColumns": "REPORTDATE",
+            "sortTypes": "-1",
+            "source": "WEB",
+            "client": "WEB",
+        }
+    )
+    url = f"https://datacenter-web.eastmoney.com/api/data/v1/get?{params}"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
+            "Referer": "https://data.eastmoney.com/",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = json.loads(resp.read().decode("utf-8"))
+        rows = (raw.get("result") or {}).get("data") or []
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            rdate = str(r.get("REPORTDATE") or "")[:10]
+            if not rdate:
+                continue
+            out.append(
+                {
+                    "report_date": rdate,
+                    "revenue": float(r["TOTAL_OPERATE_INCOME"]) if r.get("TOTAL_OPERATE_INCOME") is not None else None,
+                    "net_profit": float(r["PARENT_NETPROFIT"]) if r.get("PARENT_NETPROFIT") is not None else None,
+                    "bps": float(r["BPS"]) if r.get("BPS") is not None else None,
+                }
+            )
+        return out
+    except Exception:
+        return []
+
+
+def _annualize_revenue(revenue: Optional[float], report_date: str) -> Optional[float]:
+    if revenue is None:
+        return None
+    mmdd = report_date[5:10]
+    factor_map = {"03-31": 4.0, "06-30": 2.0, "09-30": 4.0 / 3.0, "12-31": 1.0}
+    return revenue * factor_map.get(mmdd, 1.0)
+
+
 def check_pre_st_risk(
     code: str,
     *,
     name: str = "",
+    price: Optional[float] = None,
     pb: Optional[float] = None,
+    total_mv_yi: Optional[float] = None,
     notice_fetcher: Optional[Callable[[str], List[Dict[str, str]]]] = None,
+    financial_fetcher: Optional[Callable[[str], List[Dict[str, Any]]]] = None,
 ) -> Dict[str, Any]:
-    """检测标的是否存在快被 ST / *ST / 退市/立案风险。返回 level: SAFE | WARN | HIGH。"""
+    """
+    严格按沪深交易所现行退市与 ST/*ST 规则提前排雷:
+    1. 财务类 *ST 红线: 亏损 + 年化营收 < 3亿(主板) / 1亿(创业板/科创板), 或期末净资产为负;
+    2. 交易类退市红线: 面值逼近 1 元(<1.25高危/<1.50预警) 或 总市值逼近 5亿(主板)/3亿(双创);
+    3. 规范/审计/立案风险: 结合公司最新公告标题检索占款/担保/非标审计意见/立案调查。
+    """
+    norm = normalize_ashare_code(code) or str(code)
+    stock_num = norm[2:] if len(norm) == 8 else norm
+    is_dual = stock_num.startswith(("30", "68"))
+    rev_threshold_yi = 1.0 if is_dual else 3.0
+    mv_threshold_yi = 3.0 if is_dual else 5.0
+
     reasons: List[str] = []
     high_hit = False
     warn_hit = False
@@ -353,14 +423,65 @@ def check_pre_st_risk(
     upper_name = str(name or "").upper()
     if "ST" in upper_name or "退" in upper_name:
         high_hit = True
-        reasons.append(f"名称已含风险标识({name})")
+        reasons.append(f"名称已含ST/退市标识({name})")
 
+    # 1. 交易类面值与总市值红线
+    if price is not None and price > 0:
+        if price < 1.25:
+            high_hit = True
+            reasons.append(f"面值退市高危: 现价 {price:.2f} 元逼近1元红线")
+        elif price < 1.50:
+            warn_hit = True
+            reasons.append(f"低价警示: 现价 {price:.2f} 元(<1.50)")
+
+    if total_mv_yi is not None and total_mv_yi > 0:
+        if total_mv_yi < mv_threshold_yi * 1.2:
+            high_hit = True
+            reasons.append(f"市值退市高危: 总市值 {total_mv_yi:.2f} 亿(红线{mv_threshold_yi:.0f}亿)")
+        elif total_mv_yi < mv_threshold_yi * 1.6:
+            warn_hit = True
+            reasons.append(f"小市值警示: 总市值 {total_mv_yi:.2f} 亿")
+
+    # 2. 财务类 *ST 红线 (净资产为负 + 亏损且营收低于3亿/1亿)
     if pb is not None and pb <= 0:
         high_hit = True
         reasons.append(f"净资产为负(PB={pb})")
 
+    ff = financial_fetcher or fetch_eastmoney_financial_reports
+    reports = ff(norm) or []
+    if reports:
+        latest = reports[0]
+        latest_bps = latest.get("bps")
+        if latest_bps is not None and latest_bps <= 0:
+            high_hit = True
+            reasons.append(f"财报净资产为负({latest['report_date']} BPS={latest_bps:.2f})")
+
+        # 检查最新季报(年化)及最近一个完整年报(-12-31)
+        annual_reports = [r for r in reports if str(r.get("report_date") or "").endswith("-12-31")]
+        check_targets = [latest]
+        if annual_reports and annual_reports[0] is not latest:
+            check_targets.append(annual_reports[0])
+
+        for rep in check_targets:
+            np_val = rep.get("net_profit")
+            rev_ann = _annualize_revenue(rep.get("revenue"), rep["report_date"])
+            if np_val is not None and rev_ann is not None:
+                rev_ann_yi = rev_ann / 1e8
+                if np_val < 0 and rev_ann_yi < rev_threshold_yi:
+                    high_hit = True
+                    reasons.append(
+                        f"触及*ST财务红线({rep['report_date']} 亏损{np_val/1e8:.2f}亿 且 年化营收{rev_ann_yi:.2f}亿<{rev_threshold_yi:.0f}亿)"
+                    )
+                    break
+                elif np_val < 0 and rev_ann_yi < rev_threshold_yi * 1.25:
+                    warn_hit = True
+                    reasons.append(
+                        f"逼近*ST营收红线({rep['report_date']} 亏损 且 年化营收{rev_ann_yi:.2f}亿)"
+                    )
+
+    # 3. 规范类/审计意见/立案公告扫描
     nf = notice_fetcher or fetch_eastmoney_risk_notices
-    notices = nf(code) or []
+    notices = nf(norm) or []
     for n in notices:
         title = str(n.get("title") or "")
         dt = str(n.get("date") or "")
@@ -370,7 +491,7 @@ def check_pre_st_risk(
             reasons.append(f"高危公告: {prefix}{title}")
         elif any(kw in title for kw in ST_WARN_KEYWORDS):
             warn_hit = True
-            reasons.append(f"风险警示公告: {prefix}{title}")
+            reasons.append(f"警示公告: {prefix}{title}")
 
     level = "HIGH" if high_hit else ("WARN" if warn_hit else "SAFE")
     return {
@@ -389,6 +510,7 @@ def evaluate_stock_valuation(
     snapshot_fetcher: Optional[Callable[[str], Optional[Dict[str, Any]]]] = None,
     kline_fetcher: Optional[Callable[[str, int], List[Any]]] = None,
     notice_fetcher: Optional[Callable[[str], List[Dict[str, str]]]] = None,
+    financial_fetcher: Optional[Callable[[str], List[Dict[str, Any]]]] = None,
 ) -> Optional[Dict[str, Any]]:
     """拉取单只标的估值快照与多年收盘价，输出大资金赔率估值字典。"""
     norm = normalize_ashare_code(code)
@@ -430,8 +552,11 @@ def evaluate_stock_valuation(
         risk = check_pre_st_risk(
             norm,
             name=name or str(snap.get("name") or ""),
+            price=price,
             pb=snap.get("pb"),
+            total_mv_yi=snap.get("total_mv_yi"),
             notice_fetcher=notice_fetcher,
+            financial_fetcher=financial_fetcher,
         )
         res["st_risk_level"] = risk["st_risk_level"]
         res["st_risk_reasons"] = risk["st_risk_reasons"]
