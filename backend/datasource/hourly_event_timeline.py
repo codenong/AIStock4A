@@ -67,11 +67,11 @@ TIERED_WATCH_EVENTS: List[WatchEventSpec] = [
     ),
     WatchEventSpec(
         event_id="regional_war_outbreak",
-        title="局部战争爆发与军事冲突升级",
+        title="大国战争升级与能源航道咽喉冲击",
         horizon_tier="long",
         category="地缘冲突",
         theme=GlobalTheme.ENERGY_OIL,
-        query="regional war outbreak military escalation Strait of Hormuz",
+        query="Strait of Hormuz blockade OR oil facility attack OR shipping chokepoint closure OR major power war escalation",
     ),
     WatchEventSpec(
         event_id="fed_rate_expectations",
@@ -123,7 +123,7 @@ _EVENT_MATCH_KEYWORDS: Dict[str, tuple[str, ...]] = {
     "us_presidential_election": ("presidential", "white house", "president election", "trump", "harris", "vance"),
     "congress_parliament_election": ("congress", "senate", "house of representatives", "midterm", "parliament"),
     "foreign_leader_election": ("prime minister", "chancellor", "coalition", "snap election", "opposition"),
-    "regional_war_outbreak": ("war", "military", "missile", "strike", "hormuz", "ceasefire", "iran", "ukraine", "israel"),
+    "regional_war_outbreak": ("hormuz", "blockade", "chokepoint", "red sea", "oil facility", "refinery", "lng", "tanker", "nato", "nuclear", "industrial supply", "major power"),
     "fed_rate_expectations": ("federal reserve", "fomc", "powell", "interest rate", "rate cut", "rate hike", "fed "),
     "us_nonfarm_payrolls": ("nonfarm", "payrolls", "unemployment", "jobs report", "labor market"),
     "biotech_gene_breakthrough": ("crispr", "gene editing", "gene therapy", "cell therapy", "base editing", "nature.com"),
@@ -133,7 +133,7 @@ _EVENT_MATCH_KEYWORDS: Dict[str, tuple[str, ...]] = {
 
 BATCH_WATCH_QUERY = (
     "(US presidential election OR US Congress parliament election OR prime minister election) "
-    "OR (regional war military escalation OR Strait of Hormuz) "
+    "OR (Strait of Hormuz blockade OR oil facility attack OR shipping chokepoint closure) "
     "OR (Federal Reserve FOMC rate cut OR US nonfarm payrolls) "
     "OR (CRISPR gene editing OR FDA approval Phase 3 biotech licensing) "
     "OR (nuclear fusion OR superconductor OR quantum error correction)"
@@ -302,8 +302,15 @@ class HourlyEventTimelineTracker:
                     strength_score=80.0 if spec.horizon_tier == "long" else 60.0,
                     suggested_queries=[spec.query],
                 )
+                war_rule = (
+                    "\n【战争过滤特别指令】若新闻仅涉及局部摩擦或长期胶着消耗（如常规交火/拉锯，未实质封锁霍尔木兹海峡或切断能源/工业供应链），"
+                    "必须将 expectation_gap 判为『利好出尽/已知消化』；唯有大国实质卷入且冲击世界格局、能源命脉（如霍尔木兹海峡封锁）、"
+                    "航运咽喉或核心工业供应链时，才可判为『结构性重估(难以一次充分定价)』或『趋势超预期加速』。"
+                    if spec.event_id == "regional_war_outbreak"
+                    else ""
+                )
                 prompt = (
-                    f"【时间线连续推演模式｜事件分级：{spec.horizon_tier}｜类别：{spec.category}】\n"
+                    f"【时间线连续推演模式｜事件分级：{spec.horizon_tier}｜类别：{spec.category}】{war_rule}\n"
                     f"请像人类资深宏观研究员一样，把下面按时间顺序排列的【历史旧新闻】与【最新发生】串联起来，"
                     f"判断事态发展是否改变了原有预期（强化加速 / 出现转折 / 预期反转 / 仍难以一次充分定价），"
                     f"并严格采用由大到小分析链更新受影响行业、产业链各环节及强周期供需评估。\n\n"
