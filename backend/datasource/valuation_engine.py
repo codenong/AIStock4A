@@ -20,6 +20,7 @@ from statistics import median
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
 
 from datasource.global_market_fetcher import fetch_ashare_kline_tencent, normalize_ashare_code
+from datasource.local_data_adapter import _infer_weinstein_stage
 
 
 
@@ -150,6 +151,7 @@ def compute_institutional_odds(
     dividend_yield_pct: Optional[float] = None,
     avg_3y_dps: Optional[float] = None,
     deduct_eps_ttm: Optional[float] = None,
+    weinstein_stage: Optional[int] = None,
     sector_or_theme: str = "",
     name: str = "",
     date: str = "",
@@ -271,29 +273,45 @@ def compute_institutional_odds(
     floor_price = round(max(0.01, floor_price), 2)
     mid_price = round(max(floor_price * 1.05, mid_price), 2)
 
-    # 下跌空间 (正数表示离底价还有多少跌幅风险；负数表示已跌破底价具有安全垫)
+    # 下跌空间 (正数表示离底价还有多少跌幅风险；<=0 表示现价已跌破共识底价)
     downside_risk_pct = round((cur_price - floor_price) / cur_price * 100.0, 1)
-    # 展示口径：下跌空间写成 -10.4% (若现价已低于底价则为 +x% 安全垫)
+    # 展示口径：未破底显示 -10.4% 下跌空间；已破底时下方配合“已破底”提示
     downside_display_pct = round((floor_price - cur_price) / cur_price * 100.0, 1)
     upside_pct = round((mid_price - cur_price) / cur_price * 100.0, 1)
 
-    if upside_pct <= 0:
-        odds = 0.0
-    elif downside_risk_pct <= 1.0:
-        # 现价已经贴近或低于共识底价
-        odds = 9.9
-    else:
-        odds = round(min(9.9, upside_pct / downside_risk_pct), 2)
+    inferred_stage = weinstein_stage
+    if inferred_stage is None and valid_closes:
+        inferred_stage = _infer_weinstein_stage(valid_closes)
 
-    if odds >= 2.5:
-        odds_tier = "HIGH_ODDS"
-        odds_label = "高赔率安全垫"
-    elif odds >= 1.5:
-        odds_tier = "MEDIUM_ODDS"
-        odds_label = "赔率中等"
+    below_floor = cur_price <= floor_price
+    if below_floor and upside_pct > 0:
+        odds = None
+        if inferred_stage == 4:
+            odds_tier = "BELOW_FLOOR_FALLING"
+            odds_label = "破底未止跌(等第1阶段企稳)"
+            rank_score = round(1.2 + min(0.29, max(0.0, upside_pct) / 1000.0), 4)
+        else:
+            odds_tier = "BELOW_FLOOR_STABLE"
+            odds_label = "破底企稳(已入安全区)"
+            rank_score = round(5.0 + min(4.9, max(0.0, upside_pct) / 100.0), 4)
     else:
-        odds_tier = "LOW_ODDS"
-        odds_label = "赔率偏低"
+        if upside_pct <= 0:
+            odds = 0.0
+        elif downside_risk_pct <= 1.0:
+            odds = round(min(9.9, upside_pct / 1.0), 2)
+        else:
+            odds = round(min(9.9, upside_pct / downside_risk_pct), 2)
+
+        rank_score = float(odds)
+        if odds >= 2.5:
+            odds_tier = "HIGH_ODDS"
+            odds_label = "高赔率安全垫"
+        elif odds >= 1.5:
+            odds_tier = "MEDIUM_ODDS"
+            odds_label = "赔率中等"
+        else:
+            odds_tier = "LOW_ODDS"
+            odds_label = "赔率偏低"
 
     pb_pct = None
     if bps and bps > 0 and valid_closes and pb is not None:
@@ -316,7 +334,10 @@ def compute_institutional_odds(
         "downside_pct": downside_display_pct,
         "mid_price": mid_price,
         "upside_pct": upside_pct,
+        "weinstein_stage": inferred_stage,
+        "below_floor": below_floor,
         "odds": odds,
+        "rank_score": rank_score,
         "odds_tier": odds_tier,
         "odds_label": odds_label,
         "anchor_note": anchor_note,
@@ -827,6 +848,7 @@ def evaluate_stock_valuation(
         res["risk_warnings"] = warnings
         if risk["st_risk_level"] == "HIGH":
             res["odds"] = 0.0
+            res["rank_score"] = -999.0
             res["odds_tier"] = "ST_RISK"
             res["odds_label"] = "疑似ST风险(排除)"
             res["anchor_note"] = "；".join(risk["st_risk_reasons"]) or "触发ST/退市风险红线"
@@ -873,7 +895,7 @@ def enrich_cyclical_with_valuations(
             if code and code in valuations_map:
                 st["valuation"] = valuations_map[code]
         stocks.sort(
-            key=lambda s: (-999.0 if (s.get("valuation") or {}).get("st_risk_level") == "HIGH" else (float((s.get("valuation") or {}).get("odds")) if (s.get("valuation") or {}).get("odds") is not None else -1.0)),
+            key=lambda s: (-999.0 if (s.get("valuation") or {}).get("st_risk_level") == "HIGH" else float((s.get("valuation") or {}).get("rank_score") if (s.get("valuation") or {}).get("rank_score") is not None else ((s.get("valuation") or {}).get("odds") if (s.get("valuation") or {}).get("odds") is not None else -1.0))),
             reverse=True,
         )
     return cyc_rows

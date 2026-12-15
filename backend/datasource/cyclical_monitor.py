@@ -233,7 +233,9 @@ def merge_cyclical_watch_stocks(
         odds_val = float(odds) if odds is not None else None
 
         keep = False
-        if odds_val is not None and odds_val >= 1.5:
+        if val.get("odds_tier") in ("HIGH_ODDS", "MEDIUM_ODDS", "BELOW_FLOOR_STABLE", "BELOW_FLOOR_FALLING"):
+            keep = True
+        elif odds_val is not None and odds_val >= 1.5:
             keep = True
         elif st_num == 2:
             keep = True
@@ -261,10 +263,10 @@ def merge_cyclical_watch_stocks(
     )
     # 最终以赔率从高到低为主序（无估值排后）
     final_list.sort(
-        key=lambda s: (
-            float((s.get("valuation") or {}).get("odds"))
-            if (s.get("valuation") or {}).get("odds") is not None
-            else -1.0
+        key=lambda s: float(
+            (s.get("valuation") or {}).get("rank_score")
+            if (s.get("valuation") or {}).get("rank_score") is not None
+            else ((s.get("valuation") or {}).get("odds") if (s.get("valuation") or {}).get("odds") is not None else -1.0)
         ),
         reverse=True,
     )
