@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -111,7 +112,8 @@ def run_valuation_daily(
     snapshot_fetcher=None,
     kline_fetcher=None,
 ) -> Dict[str, Any]:
-    root_data = Path(data_dir) if data_dir else (BACKEND_DIR.parent / "data")
+    env_dir = os.getenv("ASTOCK_DATA_DIR", "").strip()
+    root_data = Path(data_dir) if data_dir else (Path(env_dir) if env_dir else (BACKEND_DIR / "data"))
     run_date = date or datetime.now().strftime("%Y-%m-%d")
     store = ValuationStore(root_data / "topdown" / "valuations.json")
     existing = store.load()
@@ -146,7 +148,7 @@ def run_valuation_daily(
     }
     store.save(payload)
     if debug:
-        print(f"[DEBUG] 估值日报更新完成: 目标 {len(targets)} 只, 成功更新 {updated} 只", file=sys.stderr)
+        print(f"[DEBUG] data_dir={root_data} | 估值日报更新完成: 目标 {len(targets)} 只, 成功更新 {updated} 只", file=sys.stderr)
     return payload
 
 
