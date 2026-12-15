@@ -57,7 +57,7 @@ CYCLICAL_SYSTEM_PROMPT = """你是专注于强周期行业产能周期的A股买
   ]
 }"""
 
-CYCLICAL_STOCKS_PROMPT = """你是A股强周期行业买方研究员。请为以下【已处于供给出清/温和去化且需求未过剩】的强周期行业，各映射 2~3 只最核心、流动性良好的A股上市龙头标的（严禁ST股，代码必须为6位A股代码）。
+CYCLICAL_STOCKS_PROMPT = """你是A股强周期行业买方研究员。请为以下【已处于供给出清/温和去化且需求未过剩】的强周期行业，各映射 4~5 只流动性良好的A股核心标的（严禁ST股，代码必须为6位A股代码），结构上需兼顾：1~2只行业大龙头 + 1~2只估值相对便宜/高弹性的二线标的 + 复合赛道内各细分品种代表（如铜/铝、稀土/锂/钨/锑、猪/禽等）。
 只输出合法 JSON 对象：
 {
   "sectors": [
@@ -118,7 +118,7 @@ def discover_cyclical_watch_stocks(
 
     user_prompt = (
         f"【符合供给出清条件的强周期行业】{', '.join(favorable_sectors)}\n"
-        "请为上述每个行业给出 2~3 只核心A股观察标的。"
+        "请为上述每个行业给出 4~5 只兼顾龙头与低估二线/细分品种的A股观察标的。"
     )
     try:
         if hasattr(llm_client, "chat_and_validate"):
@@ -140,7 +140,7 @@ def discover_cyclical_watch_stocks(
     result: Dict[str, List[Dict[str, str]]] = {}
     for sec in parsed.sectors:
         items: List[Dict[str, str]] = []
-        for st in sec.stocks[:3]:
+        for st in sec.stocks[:5]:
             norm = normalize_ashare_code(st.code)
             if not norm or "ST" in st.name.upper():
                 continue
