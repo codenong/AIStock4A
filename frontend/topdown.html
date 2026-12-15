@@ -215,8 +215,11 @@
           const oddsCls = val.odds >= 2.5 ? 'badge-green' : (val.odds >= 1.5 ? 'badge-amber' : 'badge-red');
           const upSign = val.upside_pct >= 0 ? '+' : '';
           const dnSign = val.downside_pct >= 0 ? '+' : '';
-          valBadge = `<span class="badge ${oddsCls}" title="${val.anchor_note || ''}">赔率 ${val.odds}:1</span>`;
-          valLine = `<div class="item-meta" style="color:#94a3b8;">估值锚: 现价 ${val.price} · 共识底价 ${val.floor_price}(${dnSign}${val.downside_pct}%) · 中枢 ${val.mid_price}(${upSign}${val.upside_pct}%) · ${val.anchor_note || ''}</div>`;
+          const rw = (val.risk_warnings || []);
+          const rwBadge = rw.length ? ` <span class="badge badge-amber" title="${rw.join('；')}">⚠️ 负债/解禁警示</span>` : '';
+          const rwText = rw.length ? ` · <span style="color:#fcd34d;">${rw.join('；')}</span>` : '';
+          valBadge = `<span class="badge ${oddsCls}" title="${val.anchor_note || ''}">赔率 ${val.odds}:1</span>${rwBadge}`;
+          valLine = `<div class="item-meta" style="color:#94a3b8;">估值锚: 现价 ${val.price} · 共识底价 ${val.floor_price}(${dnSign}${val.downside_pct}%) · 中枢 ${val.mid_price}(${upSign}${val.upside_pct}%) · ${val.anchor_note || ''}${rwText}</div>`;
         }
       }
       return `
@@ -344,8 +347,10 @@
                       const oCls = v.odds >= 2.5 ? "badge-green" : (v.odds >= 1.5 ? "badge-amber" : "badge-red");
                       const upSign = v.upside_pct >= 0 ? '+' : '';
                       const dnSign = v.downside_pct >= 0 ? '+' : '';
+                      const rw = (v.risk_warnings || []);
+                      const rwHtml = rw.length ? ` <span class="badge badge-amber" style="font-size:11px;padding:1px 6px;" title="${rw.join('；').replace(/"/g, '&quot;')}">⚠️ ${rw.join('；')}</span>` : '';
                       vHtml = `<div style="font-size:11px;color:#cbd5e1;margin:2px 0 6px 2px;" title="${(v.anchor_note||"").replace(/"/g, "&quot;")}">` +
-                        `<span class="badge ${oCls}" style="font-size:11px;padding:1px 6px;">赔率 ${v.odds}:1 (${v.odds_label})</span> ` +
+                        `<span class="badge ${oCls}" style="font-size:11px;padding:1px 6px;">赔率 ${v.odds}:1 (${v.odds_label})</span>${rwHtml} ` +
                         `现价 ${v.price} | 底价 ${v.floor_price}(${dnSign}${v.downside_pct}%) | 中枢 ${v.mid_price}(${upSign}${v.upside_pct}%)${pbStr}${divStr}` +
                         `</div>`;
                     }

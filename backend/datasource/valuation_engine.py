@@ -10,14 +10,31 @@ from __future__ import annotations
 
 import json
 import math
+import threading
+import time
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from statistics import median
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
 
 from datasource.global_market_fetcher import fetch_ashare_kline_tencent, normalize_ashare_code
+
+
+
+_EM_LOCK = threading.Lock()
+_EM_LAST_TS = 0.0
+
+
+def _em_throttle(min_interval: float = 0.15) -> None:
+    global _EM_LAST_TS
+    with _EM_LOCK:
+        now = time.monotonic()
+        wait = min_interval - (now - _EM_LAST_TS)
+        if wait > 0:
+            time.sleep(wait)
+        _EM_LAST_TS = time.monotonic()
 
 
 def _percentile(values: Sequence[float], q: float) -> float:
@@ -410,7 +427,7 @@ def fetch_eastmoney_financial_reports(code: str, page_size: int = 8, timeout: fl
         params = urllib.parse.urlencode(
             {
                 "reportName": "RPT_F10_FINANCE_MAINFINADATA",
-                "columns": "SECURITY_CODE,REPORT_DATE,TOTALOPERATEREVE,PARENTNETPROFIT,KCFJCXSYJLR,BPS",
+                "columns": "SECURITY_CODE,REPORT_DATE,TOTALOPERATEREVE,PARENTNETPROFIT,KCFJCXSYJLR,BPS,ZCFZL",
                 "filter": f'(SECURITY_CODE="{stock_code}")',
                 "pageSize": str(page_size),
                 "sortColumns": "REPORT_DATE",
@@ -419,6 +436,7 @@ def fetch_eastmoney_financial_reports(code: str, page_size: int = 8, timeout: fl
                 "client": "WEB",
             }
         )
+        _em_throttle()
         url = f"https://datacenter-web.eastmoney.com/api/data/v1/get?{params}"
         with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as resp:
             raw = json.loads(resp.read().decode("utf-8"))
@@ -436,6 +454,7 @@ def fetch_eastmoney_financial_reports(code: str, page_size: int = 8, timeout: fl
                         "net_profit": float(r["PARENTNETPROFIT"]) if r.get("PARENTNETPROFIT") is not None else None,
                         "deduct_net_profit": float(r["KCFJCXSYJLR"]) if r.get("KCFJCXSYJLR") is not None else None,
                         "bps": float(r["BPS"]) if r.get("BPS") is not None else None,
+                        "debt_ratio": float(r["ZCFZL"]) if r.get("ZCFZL") is not None else None,
                     }
                 )
             if out:
@@ -456,6 +475,7 @@ def fetch_eastmoney_financial_reports(code: str, page_size: int = 8, timeout: fl
                 "client": "WEB",
             }
         )
+        _em_throttle()
         url = f"https://datacenter-web.eastmoney.com/api/data/v1/get?{params}"
         with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as resp:
             raw = json.loads(resp.read().decode("utf-8"))
@@ -524,6 +544,58 @@ def fetch_eastmoney_dividend_history(code: str, years: int = 3, timeout: float =
         return round(sum(by_year[y] for y in recent_years) / len(recent_years), 4)
     except Exception:
         return None
+
+
+
+
+def fetch_eastmoney_upcoming_unlocks(
+    code: str,
+    *,
+    days_ahead: int = 60,
+    today: Optional[str] = None,
+    timeout: float = 6.0,
+) -> List[Dict[str, Any]]:
+    """拉取东财 RPT_LIFT_STAGE 未来 N 天内的限售股解禁记录。"""
+    norm = normalize_ashare_code(code)
+    if not norm or len(norm) != 8:
+        return []
+    stock_code = norm[2:]
+    start_dt = today or datetime.now().strftime("%Y-%m-%d")
+    end_dt = (datetime.strptime(start_dt, "%Y-%m-%d") + timedelta(days=days_ahead)).strftime("%Y-%m-%d")
+    params = urllib.parse.urlencode(
+        {
+            "reportName": "RPT_LIFT_STAGE",
+            "columns": "SECURITY_CODE,FREE_DATE,FREE_SHARES,FREE_RATIO",
+            "filter": f'(SECURITY_CODE="{stock_code}")' + f"(FREE_DATE>='{start_dt}')(FREE_DATE<='{end_dt}')",
+            "pageSize": "10",
+            "sortColumns": "FREE_DATE",
+            "sortTypes": "1",
+            "source": "WEB",
+            "client": "WEB",
+        }
+    )
+    url = f"https://datacenter-web.eastmoney.com/api/data/v1/get?{params}"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
+            "Referer": "https://data.eastmoney.com/",
+        },
+    )
+    try:
+        _em_throttle()
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = json.loads(resp.read().decode("utf-8"))
+        rows = (raw.get("result") or {}).get("data") or []
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            fdt = str(r.get("FREE_DATE") or "")[:10]
+            ratio = float(r.get("FREE_RATIO") or 0.0)
+            if fdt:
+                out.append({"free_date": fdt, "free_ratio_pct": round(ratio, 2)})
+        return out
+    except Exception:
+        return []
 
 
 def _annualize_revenue(revenue: Optional[float], report_date: str) -> Optional[float]:
@@ -659,6 +731,7 @@ def evaluate_stock_valuation(
     notice_fetcher: Optional[Callable[[str], List[Dict[str, str]]]] = None,
     financial_fetcher: Optional[Callable[[str], List[Dict[str, Any]]]] = None,
     dividend_fetcher: Optional[Callable[[str], Optional[float]]] = None,
+    unlock_fetcher: Optional[Callable[[str], List[Dict[str, Any]]]] = None,
 ) -> Optional[Dict[str, Any]]:
     """拉取单只标的估值快照与多年收盘价，输出大资金赔率估值字典。"""
     norm = normalize_ashare_code(code)
@@ -729,6 +802,29 @@ def evaluate_stock_valuation(
         )
         res["st_risk_level"] = risk["st_risk_level"]
         res["st_risk_reasons"] = risk["st_risk_reasons"]
+
+        # 财报质量与筹码雷区警示（高负债 / 净资产缩水 / 未来60天巨额解禁）
+        warnings: List[str] = []
+        if reports:
+            debt = reports[0].get("debt_ratio")
+            if debt is not None and debt >= 75.0 and "银行" not in str(sector_or_theme):
+                warnings.append(f"高负债率{debt:.1f}%(防资产减值塌方)")
+            bps_vals = [float(r["bps"]) for r in reports if r.get("bps") is not None and float(r["bps"]) > 0]
+            if len(bps_vals) >= 2:
+                latest_bps = bps_vals[0]
+                peak_bps = max(bps_vals)
+                if peak_bps > 0 and latest_bps < peak_bps * 0.75:
+                    shrink_pct = (1.0 - latest_bps / peak_bps) * 100.0
+                    warnings.append(f"净资产较2年内高点缩水{shrink_pct:.0f}%(历史PB分位失真)")
+
+        uf = unlock_fetcher or fetch_eastmoney_upcoming_unlocks
+        unlocks = uf(norm) or []
+        for u in unlocks:
+            ratio = float(u.get("free_ratio_pct") or 0.0)
+            if ratio >= 10.0:
+                warnings.append(f"近期巨额解禁({u['free_date']} 解禁{ratio:.1f}%)")
+                break
+        res["risk_warnings"] = warnings
         if risk["st_risk_level"] == "HIGH":
             res["odds"] = 0.0
             res["odds_tier"] = "ST_RISK"

@@ -115,6 +115,7 @@ def run_valuation_daily(
     notice_fetcher=None,
     financial_fetcher=None,
     dividend_fetcher=None,
+    unlock_fetcher=None,
 ) -> Dict[str, Any]:
     env_dir = os.getenv("ASTOCK_DATA_DIR", "").strip()
     root_data = Path(data_dir) if data_dir else (Path(env_dir) if env_dir else (BACKEND_DIR / "data"))
@@ -134,6 +135,8 @@ def run_valuation_daily(
         financial_fetcher = lambda _c: []
     if offline and dividend_fetcher is None:
         dividend_fetcher = lambda _c: None
+    if offline and unlock_fetcher is None:
+        unlock_fetcher = lambda _c: []
 
     updated = 0
     skipped = 0
@@ -154,6 +157,7 @@ def run_valuation_daily(
             notice_fetcher=notice_fetcher,
             financial_fetcher=financial_fetcher,
             dividend_fetcher=dividend_fetcher,
+            unlock_fetcher=unlock_fetcher,
         )
         if val:
             items[code] = val
