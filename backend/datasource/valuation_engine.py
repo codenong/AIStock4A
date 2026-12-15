@@ -131,6 +131,8 @@ def compute_institutional_odds(
     pb: Optional[float] = None,
     pe_ttm: Optional[float] = None,
     dividend_yield_pct: Optional[float] = None,
+    avg_3y_dps: Optional[float] = None,
+    deduct_eps_ttm: Optional[float] = None,
     sector_or_theme: str = "",
     name: str = "",
     date: str = "",
@@ -156,23 +158,55 @@ def compute_institutional_odds(
     price_pos_pct = round(((cur_price - lo) / (hi - lo) * 100.0), 1) if hi > lo else 50.0
     drawdown_from_high_pct = round(((cur_price - hi) / hi * 100.0), 1) if hi > 0 else 0.0
 
-    # 推算当前每股净资产(bps)、每股收益(eps_ttm)、每股分红(dps)
+    # 推算当前每股净资产(bps)、每股收益(eps_ttm/deduct_eps_ttm)、保守可持续每股分红(stable_dps)
     bps = (cur_price / pb) if (pb and pb > 0) else None
     eps_ttm = (cur_price / pe_ttm) if (pe_ttm and pe_ttm > 0) else None
-    dps = (cur_price * (dividend_yield_pct / 100.0)) if (dividend_yield_pct and dividend_yield_pct > 0) else None
+    # 扣非与归母取孰低，防止一次性卖资产/补贴虚低PE
+    if deduct_eps_ttm is not None:
+        effective_eps = min(eps_ttm, deduct_eps_ttm) if eps_ttm is not None else deduct_eps_ttm
+    else:
+        effective_eps = eps_ttm
+
+    ttm_dps = (cur_price * (dividend_yield_pct / 100.0)) if (dividend_yield_pct and dividend_yield_pct > 0) else None
+    # 假红利防护1：优先取 3 年平均分红与 TTM 分红的较低值（防单年特别分红虚高）
+    if avg_3y_dps is not None and avg_3y_dps > 0:
+        stable_dps = min(ttm_dps, avg_3y_dps) if ttm_dps else avg_3y_dps
+    else:
+        stable_dps = ttm_dps
+
+    # 假红利防护2：盈利覆盖校验（扣非或归母盈利无法覆盖分红的 90% 即透支派息 > 110%，不可持续）
+    dividend_sustainable = True
+    div_warn_reason = ""
+    if stable_dps and stable_dps > 0:
+        if effective_eps is not None and effective_eps <= 0:
+            dividend_sustainable = False
+            div_warn_reason = "扣非/归母亏损中分红不可持续"
+        elif effective_eps is not None and stable_dps > effective_eps * 1.1:
+            dividend_sustainable = False
+            div_warn_reason = f"派息透支盈利(分红{stable_dps:.2f}>EPS {effective_eps:.2f})"
 
     floor_price = 0.0
     mid_price = 0.0
     anchor_note = ""
 
-    if model == "dividend" and dps and dps > 0:
-        # 红利型：5.0% 股息率作共识硬底，3.5% 作合理估值中枢
-        floor_price = dps / 0.05
-        mid_price = dps / 0.035
-        anchor_note = f"5.0%股息率底 · 3.5%中枢(当前股息{dividend_yield_pct:.2f}%)"
+    if model == "dividend" and stable_dps and stable_dps > 0 and dividend_sustainable:
+        # 红利型（已剔除特别分红虚高且盈利可覆盖）：5.0% 股息率作共识硬底，3.5% 作合理估值中枢
+        floor_price = stable_dps / 0.05
+        mid_price = stable_dps / 0.035
+        stable_yield_pct = stable_dps / cur_price * 100.0
+        anchor_note = f"5.0%可持续股息底 · 3.5%中枢(3年稳定股息{stable_yield_pct:.2f}%)"
+    elif model == "dividend" and not dividend_sustainable and bps and bps > 0 and valid_closes:
+        # 假红利退化为资产底并提示警告
+        pb_series = [c / bps for c in valid_closes]
+        pb_p15 = max(0.6, _percentile(pb_series, 0.15))
+        pb_p50 = max(pb_p15 * 1.20, _percentile(pb_series, 0.50))
+        floor_price = bps * pb_p15
+        mid_price = bps * pb_p50
+        anchor_note = f"⚠️ {div_warn_reason}，降级PB15%底({pb_p15:.2f}x)"
     elif model == "growth":
-        # 成长制造：严禁亏损/微利时降级套用重资产 PB 底；且对历史 PE 施加去泡沫上限约束
-        if not eps_ttm or eps_ttm <= 0 or (pe_ttm is not None and pe_ttm > 120):
+        # 成长制造：按扣非与归母孰低判断，严禁卖资产虚低PE及亏损降级套用重资产PB底
+        eff_pe = (cur_price / effective_eps) if (effective_eps and effective_eps > 0) else None
+        if not effective_eps or effective_eps <= 0 or (eff_pe is not None and eff_pe > 120):
             return {
                 "code": normalize_ashare_code(code),
                 "name": name,
@@ -182,6 +216,7 @@ def compute_institutional_odds(
                 "pb": pb,
                 "pb_percentile": None,
                 "pe_ttm": pe_ttm,
+                "deduct_pe_ttm": round(eff_pe, 2) if eff_pe is not None else None,
                 "dividend_yield_pct": dividend_yield_pct,
                 "price_pos_pct": price_pos_pct,
                 "drawdown_from_high_pct": drawdown_from_high_pct,
@@ -191,17 +226,17 @@ def compute_institutional_odds(
                 "upside_pct": None,
                 "odds": None,
                 "odds_tier": "NO_FLOOR",
-                "odds_label": "无盈利底锚",
-                "anchor_note": "成长股当前亏损或微利(PE>120/负)，无大资金盈利底锚，谨防下杀",
+                "odds_label": "无扣非盈利底锚",
+                "anchor_note": "成长股扣非/归母亏损或微利(PE>120/负)，谨防伪低PE与下杀",
             }
-        pe_series = [c / eps_ttm for c in valid_closes] if valid_closes else [pe_ttm]
+        pe_series = [c / effective_eps for c in valid_closes] if valid_closes else [eff_pe]
         pe_p15_raw = max(8.0, _percentile(pe_series, 0.15))
         pe_floor = min(22.0, pe_p15_raw)
         pe_p50_raw = max(pe_floor * 1.25, _percentile(pe_series, 0.50))
         pe_mid = min(38.0, max(pe_floor * 1.25, pe_p50_raw))
-        floor_price = eps_ttm * pe_floor
-        mid_price = eps_ttm * pe_mid
-        anchor_note = f"去泡沫盈利底(PE {pe_floor:.1f}x) · 合理中枢(PE {pe_mid:.1f}x)"
+        floor_price = effective_eps * pe_floor
+        mid_price = effective_eps * pe_mid
+        anchor_note = f"扣非去泡沫盈利底(PE {pe_floor:.1f}x) · 中枢(PE {pe_mid:.1f}x)"
     elif bps and bps > 0 and valid_closes:
         # 强周期/重资产（或亏损成长股兜底）：历史 PB 15% 分位作重置成本底，50% 分位作均值回归中枢
         pb_series = [c / bps for c in valid_closes]
@@ -362,18 +397,101 @@ def fetch_eastmoney_risk_notices(code: str, page_size: int = 25, timeout: float 
 
 
 def fetch_eastmoney_financial_reports(code: str, page_size: int = 8, timeout: float = 6.0) -> List[Dict[str, Any]]:
-    """拉取东方财富业绩报表 (RPT_LICO_FN_CPD) 最近多期财报营收、归母净利润与 BPS。"""
+    """优先拉取东财 RPT_F10_FINANCE_MAINFINADATA (含扣非净利润 KCFJCXSYJLR)，失败则回退 RPT_LICO_FN_CPD。"""
     norm = normalize_ashare_code(code)
     if not norm or len(norm) != 8:
         return []
     stock_code = norm[2:]
+    headers = {
+        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
+        "Referer": "https://data.eastmoney.com/",
+    }
+    try:
+        params = urllib.parse.urlencode(
+            {
+                "reportName": "RPT_F10_FINANCE_MAINFINADATA",
+                "columns": "SECURITY_CODE,REPORT_DATE,TOTALOPERATEREVE,PARENTNETPROFIT,KCFJCXSYJLR,BPS",
+                "filter": f'(SECURITY_CODE="{stock_code}")',
+                "pageSize": str(page_size),
+                "sortColumns": "REPORT_DATE",
+                "sortTypes": "-1",
+                "source": "WEB",
+                "client": "WEB",
+            }
+        )
+        url = f"https://datacenter-web.eastmoney.com/api/data/v1/get?{params}"
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as resp:
+            raw = json.loads(resp.read().decode("utf-8"))
+        rows = (raw.get("result") or {}).get("data") or []
+        if rows:
+            out: List[Dict[str, Any]] = []
+            for r in rows:
+                rdate = str(r.get("REPORT_DATE") or "")[:10]
+                if not rdate:
+                    continue
+                out.append(
+                    {
+                        "report_date": rdate,
+                        "revenue": float(r["TOTALOPERATEREVE"]) if r.get("TOTALOPERATEREVE") is not None else None,
+                        "net_profit": float(r["PARENTNETPROFIT"]) if r.get("PARENTNETPROFIT") is not None else None,
+                        "deduct_net_profit": float(r["KCFJCXSYJLR"]) if r.get("KCFJCXSYJLR") is not None else None,
+                        "bps": float(r["BPS"]) if r.get("BPS") is not None else None,
+                    }
+                )
+            if out:
+                return out
+    except Exception:
+        pass
+
+    try:
+        params = urllib.parse.urlencode(
+            {
+                "reportName": "RPT_LICO_FN_CPD",
+                "columns": "SECURITY_CODE,REPORTDATE,TOTAL_OPERATE_INCOME,PARENT_NETPROFIT,BPS",
+                "filter": f'(SECURITY_CODE="{stock_code}")',
+                "pageSize": str(page_size),
+                "sortColumns": "REPORTDATE",
+                "sortTypes": "-1",
+                "source": "WEB",
+                "client": "WEB",
+            }
+        )
+        url = f"https://datacenter-web.eastmoney.com/api/data/v1/get?{params}"
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as resp:
+            raw = json.loads(resp.read().decode("utf-8"))
+        rows = (raw.get("result") or {}).get("data") or []
+        out = []
+        for r in rows:
+            rdate = str(r.get("REPORTDATE") or "")[:10]
+            if not rdate:
+                continue
+            out.append(
+                {
+                    "report_date": rdate,
+                    "revenue": float(r["TOTAL_OPERATE_INCOME"]) if r.get("TOTAL_OPERATE_INCOME") is not None else None,
+                    "net_profit": float(r["PARENT_NETPROFIT"]) if r.get("PARENT_NETPROFIT") is not None else None,
+                    "deduct_net_profit": None,
+                    "bps": float(r["BPS"]) if r.get("BPS") is not None else None,
+                }
+            )
+        return out
+    except Exception:
+        return []
+
+
+def fetch_eastmoney_dividend_history(code: str, years: int = 3, timeout: float = 6.0) -> Optional[float]:
+    """拉取东财 RPT_SHAREBONUS_DET 近 N 个年度的年均税前每股分红 (PRETAX_BONUS_RMB / 10)。"""
+    norm = normalize_ashare_code(code)
+    if not norm or len(norm) != 8:
+        return None
+    stock_code = norm[2:]
     params = urllib.parse.urlencode(
         {
-            "reportName": "RPT_LICO_FN_CPD",
-            "columns": "SECURITY_CODE,REPORTDATE,TOTAL_OPERATE_INCOME,PARENT_NETPROFIT,BPS",
+            "reportName": "RPT_SHAREBONUS_DET",
+            "columns": "SECURITY_CODE,REPORT_DATE,EX_DIVIDEND_DATE,PRETAX_BONUS_RMB",
             "filter": f'(SECURITY_CODE="{stock_code}")',
-            "pageSize": str(page_size),
-            "sortColumns": "REPORTDATE",
+            "pageSize": "16",
+            "sortColumns": "REPORT_DATE",
             "sortTypes": "-1",
             "source": "WEB",
             "client": "WEB",
@@ -391,22 +509,21 @@ def fetch_eastmoney_financial_reports(code: str, page_size: int = 8, timeout: fl
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = json.loads(resp.read().decode("utf-8"))
         rows = (raw.get("result") or {}).get("data") or []
-        out: List[Dict[str, Any]] = []
+        by_year: Dict[str, float] = {}
         for r in rows:
-            rdate = str(r.get("REPORTDATE") or "")[:10]
-            if not rdate:
+            ex_dt = str(r.get("EX_DIVIDEND_DATE") or "")[:10]
+            rdate = str(r.get("REPORT_DATE") or "")[:10]
+            bonus10 = r.get("PRETAX_BONUS_RMB")
+            if not ex_dt or bonus10 is None:
                 continue
-            out.append(
-                {
-                    "report_date": rdate,
-                    "revenue": float(r["TOTAL_OPERATE_INCOME"]) if r.get("TOTAL_OPERATE_INCOME") is not None else None,
-                    "net_profit": float(r["PARENT_NETPROFIT"]) if r.get("PARENT_NETPROFIT") is not None else None,
-                    "bps": float(r["BPS"]) if r.get("BPS") is not None else None,
-                }
-            )
-        return out
+            yr = rdate[:4] or ex_dt[:4]
+            by_year[yr] = by_year.get(yr, 0.0) + float(bonus10) / 10.0
+        if not by_year:
+            return None
+        recent_years = sorted(by_year.keys(), reverse=True)[:years]
+        return round(sum(by_year[y] for y in recent_years) / len(recent_years), 4)
     except Exception:
-        return []
+        return None
 
 
 def _annualize_revenue(revenue: Optional[float], report_date: str) -> Optional[float]:
@@ -487,19 +604,24 @@ def check_pre_st_risk(
 
         for rep in check_targets:
             np_val = rep.get("net_profit")
+            ded_val = rep.get("deduct_net_profit")
+            if np_val is not None and ded_val is not None:
+                min_profit = min(np_val, ded_val)
+            else:
+                min_profit = ded_val if ded_val is not None else np_val
             rev_ann = _annualize_revenue(rep.get("revenue"), rep["report_date"])
-            if np_val is not None and rev_ann is not None:
+            if min_profit is not None and rev_ann is not None:
                 rev_ann_yi = rev_ann / 1e8
-                if np_val < 0 and rev_ann_yi < rev_threshold_yi:
+                if min_profit < 0 and rev_ann_yi < rev_threshold_yi:
                     high_hit = True
                     reasons.append(
-                        f"触及*ST财务红线({rep['report_date']} 亏损{np_val/1e8:.2f}亿 且 年化营收{rev_ann_yi:.2f}亿<{rev_threshold_yi:.0f}亿)"
+                        f"触及*ST财务红线({rep['report_date']} 归母/扣非孰低{min_profit/1e8:.2f}亿 且 年化营收{rev_ann_yi:.2f}亿<{rev_threshold_yi:.0f}亿)"
                     )
                     break
-                elif np_val < 0 and rev_ann_yi < rev_threshold_yi * 1.25:
+                elif min_profit < 0 and rev_ann_yi < rev_threshold_yi * 1.25:
                     warn_hit = True
                     reasons.append(
-                        f"逼近*ST营收红线({rep['report_date']} 亏损 且 年化营收{rev_ann_yi:.2f}亿)"
+                        f"逼近*ST营收红线({rep['report_date']} 归母/扣非孰低亏损 且 年化营收{rev_ann_yi:.2f}亿)"
                     )
 
     # 3. 规范类/审计意见/立案公告扫描
@@ -536,6 +658,7 @@ def evaluate_stock_valuation(
     kline_fetcher: Optional[Callable[[str, int], List[Any]]] = None,
     notice_fetcher: Optional[Callable[[str], List[Dict[str, str]]]] = None,
     financial_fetcher: Optional[Callable[[str], List[Dict[str, Any]]]] = None,
+    dividend_fetcher: Optional[Callable[[str], Optional[float]]] = None,
 ) -> Optional[Dict[str, Any]]:
     """拉取单只标的估值快照与多年收盘价，输出大资金赔率估值字典。"""
     norm = normalize_ashare_code(code)
@@ -560,6 +683,25 @@ def evaluate_stock_valuation(
     if price <= 0:
         return None
 
+    ff = financial_fetcher or fetch_eastmoney_financial_reports
+    reports = ff(norm) or []
+
+    deduct_eps_ttm = None
+    total_mv_yi = snap.get("total_mv_yi")
+    if reports and total_mv_yi and total_mv_yi > 0 and price > 0:
+        latest_rep = reports[0]
+        ded_np = latest_rep.get("deduct_net_profit")
+        if ded_np is not None:
+            ann_ded = _annualize_revenue(ded_np, latest_rep["report_date"])
+            shares = (float(total_mv_yi) * 1e8) / price
+            if ann_ded is not None and shares > 0:
+                deduct_eps_ttm = ann_ded / shares
+
+    avg_3y_dps = None
+    if infer_valuation_model(sector_or_theme) == "dividend":
+        df = dividend_fetcher or fetch_eastmoney_dividend_history
+        avg_3y_dps = df(norm)
+
     res = compute_institutional_odds(
         code=norm,
         price=price,
@@ -567,6 +709,8 @@ def evaluate_stock_valuation(
         pb=snap.get("pb"),
         pe_ttm=snap.get("pe_ttm"),
         dividend_yield_pct=snap.get("dividend_yield_pct"),
+        avg_3y_dps=avg_3y_dps,
+        deduct_eps_ttm=deduct_eps_ttm,
         sector_or_theme=sector_or_theme,
         name=name or str(snap.get("name") or ""),
         date=date,
@@ -581,7 +725,7 @@ def evaluate_stock_valuation(
             pb=snap.get("pb"),
             total_mv_yi=snap.get("total_mv_yi"),
             notice_fetcher=notice_fetcher,
-            financial_fetcher=financial_fetcher,
+            financial_fetcher=(lambda _c: reports) if reports else financial_fetcher,
         )
         res["st_risk_level"] = risk["st_risk_level"]
         res["st_risk_reasons"] = risk["st_risk_reasons"]
