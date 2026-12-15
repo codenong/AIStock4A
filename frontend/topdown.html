@@ -205,7 +205,10 @@
       let valBadge = '';
       let valLine = '';
       if (val) {
-        if (val.odds == null) {
+        if (val.st_risk_level === 'HIGH') {
+          valBadge = `<span class="badge badge-red" title="${(val.st_risk_reasons||[]).join('；')}">🚨 疑似ST排雷</span>`;
+          valLine = `<div class="item-meta" style="color:#fca5a5;">ST风险预警: 现价 ${val.price} · ${(val.st_risk_reasons||[]).join('；') || val.anchor_note}</div>`;
+        } else if (val.odds == null) {
           valBadge = `<span class="badge badge-amber" title="${val.anchor_note || ''}">⚠️ ${val.odds_label || '无盈利底锚'}</span>`;
           valLine = `<div class="item-meta" style="color:#94a3b8;">估值锚: 现价 ${val.price} · ${val.anchor_note || '暂无大资金盈利底锚'}</div>`;
         } else {
@@ -327,7 +330,12 @@
                   if (v) {
                     const divStr = v.dividend_yield_pct != null ? ` · 股息${v.dividend_yield_pct}%` : "";
                     const pbStr = v.pb != null ? ` · PB ${v.pb}` : "";
-                    if (v.odds == null) {
+                    if (v.st_risk_level === "HIGH") {
+                      vHtml = `<div style="font-size:11px;color:#fca5a5;margin:2px 0 6px 2px;" title="${(v.st_risk_reasons||[]).join('；').replace(/"/g, '&quot;')}">` +
+                        `<span class="badge badge-red" style="font-size:11px;padding:1px 6px;">🚨 疑似ST风险(排除)</span> ` +
+                        `现价 ${v.price}${pbStr}${divStr} · ${(v.st_risk_reasons||[]).join('；') || v.anchor_note}` +
+                        `</div>`;
+                    } else if (v.odds == null) {
                       vHtml = `<div style="font-size:11px;color:#cbd5e1;margin:2px 0 6px 2px;" title="${(v.anchor_note||"").replace(/"/g, "&quot;")}">` +
                         `<span class="badge badge-amber" style="font-size:11px;padding:1px 6px;">⚠️ ${v.odds_label || '无盈利底锚'}</span> ` +
                         `现价 ${v.price}${pbStr}${divStr} · ${v.anchor_note || ''}` +

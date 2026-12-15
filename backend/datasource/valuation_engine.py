@@ -271,6 +271,114 @@ def compute_institutional_odds(
     }
 
 
+
+ST_HIGH_KEYWORDS = (
+    "退市风险警示",
+    "其他风险警示",
+    "实施退市风险",
+    "可能被实施",
+    "将被实施",
+    "立案调查",
+    "证监会立案",
+    "行政处罚事先告知",
+    "资金占用",
+    "违规担保",
+    "无法表示意见",
+    "否定意见",
+    "净资产为负",
+)
+
+ST_WARN_KEYWORDS = (
+    "业绩预亏",
+    "大幅亏损",
+    "连续亏损",
+    "持续经营能力存在重大不确定性",
+    "破产重整",
+    "重整",
+    "低于1元",
+)
+
+
+def fetch_eastmoney_risk_notices(code: str, page_size: int = 25, timeout: float = 6.0) -> List[Dict[str, str]]:
+    """拉取东方财富个股最近公告标题与日期，用于检索 ST/退市/立案/占款等排雷线索。"""
+    norm = normalize_ashare_code(code)
+    if not norm or len(norm) != 8:
+        return []
+    stock_code = norm[2:]
+    params = urllib.parse.urlencode(
+        {
+            "sr": "-1",
+            "page_size": str(page_size),
+            "page_index": "1",
+            "ann_type": "A",
+            "client_source": "web",
+            "stock_list": stock_code,
+        }
+    )
+    url = f"https://np-anotice-stock.eastmoney.com/api/security/ann?{params}"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
+            "Referer": "https://data.eastmoney.com/",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = json.loads(resp.read().decode("utf-8"))
+        rows = (raw.get("data") or {}).get("list") or []
+        out: List[Dict[str, str]] = []
+        for r in rows:
+            title = str(r.get("title") or r.get("title_ch") or "").strip()
+            dt = str(r.get("notice_date") or "")[:10]
+            if title:
+                out.append({"title": title, "date": dt})
+        return out
+    except Exception:
+        return []
+
+
+def check_pre_st_risk(
+    code: str,
+    *,
+    name: str = "",
+    pb: Optional[float] = None,
+    notice_fetcher: Optional[Callable[[str], List[Dict[str, str]]]] = None,
+) -> Dict[str, Any]:
+    """检测标的是否存在快被 ST / *ST / 退市/立案风险。返回 level: SAFE | WARN | HIGH。"""
+    reasons: List[str] = []
+    high_hit = False
+    warn_hit = False
+
+    upper_name = str(name or "").upper()
+    if "ST" in upper_name or "退" in upper_name:
+        high_hit = True
+        reasons.append(f"名称已含风险标识({name})")
+
+    if pb is not None and pb <= 0:
+        high_hit = True
+        reasons.append(f"净资产为负(PB={pb})")
+
+    nf = notice_fetcher or fetch_eastmoney_risk_notices
+    notices = nf(code) or []
+    for n in notices:
+        title = str(n.get("title") or "")
+        dt = str(n.get("date") or "")
+        prefix = f"[{dt}] " if dt else ""
+        if any(kw in title for kw in ST_HIGH_KEYWORDS):
+            high_hit = True
+            reasons.append(f"高危公告: {prefix}{title}")
+        elif any(kw in title for kw in ST_WARN_KEYWORDS):
+            warn_hit = True
+            reasons.append(f"风险警示公告: {prefix}{title}")
+
+    level = "HIGH" if high_hit else ("WARN" if warn_hit else "SAFE")
+    return {
+        "st_risk_level": level,
+        "st_risk_reasons": reasons[:4],
+    }
+
+
 def evaluate_stock_valuation(
     code: str,
     *,
@@ -280,6 +388,7 @@ def evaluate_stock_valuation(
     date: str = "",
     snapshot_fetcher: Optional[Callable[[str], Optional[Dict[str, Any]]]] = None,
     kline_fetcher: Optional[Callable[[str, int], List[Any]]] = None,
+    notice_fetcher: Optional[Callable[[str], List[Dict[str, str]]]] = None,
 ) -> Optional[Dict[str, Any]]:
     """拉取单只标的估值快照与多年收盘价，输出大资金赔率估值字典。"""
     norm = normalize_ashare_code(code)
@@ -315,8 +424,22 @@ def evaluate_stock_valuation(
         name=name or str(snap.get("name") or ""),
         date=date,
     )
-    if snap.get("total_mv_yi") is not None and res:
-        res["total_mv_yi"] = snap["total_mv_yi"]
+    if res:
+        if snap.get("total_mv_yi") is not None:
+            res["total_mv_yi"] = snap["total_mv_yi"]
+        risk = check_pre_st_risk(
+            norm,
+            name=name or str(snap.get("name") or ""),
+            pb=snap.get("pb"),
+            notice_fetcher=notice_fetcher,
+        )
+        res["st_risk_level"] = risk["st_risk_level"]
+        res["st_risk_reasons"] = risk["st_risk_reasons"]
+        if risk["st_risk_level"] == "HIGH":
+            res["odds"] = 0.0
+            res["odds_tier"] = "ST_RISK"
+            res["odds_label"] = "疑似ST风险(排除)"
+            res["anchor_note"] = "；".join(risk["st_risk_reasons"]) or "触发ST/退市风险红线"
     return res
 
 
@@ -360,7 +483,7 @@ def enrich_cyclical_with_valuations(
             if code and code in valuations_map:
                 st["valuation"] = valuations_map[code]
         stocks.sort(
-            key=lambda s: float((s.get("valuation") or {}).get("odds")) if (s.get("valuation") or {}).get("odds") is not None else -1.0,
+            key=lambda s: (-999.0 if (s.get("valuation") or {}).get("st_risk_level") == "HIGH" else (float((s.get("valuation") or {}).get("odds")) if (s.get("valuation") or {}).get("odds") is not None else -1.0)),
             reverse=True,
         )
     return cyc_rows

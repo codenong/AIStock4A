@@ -20,6 +20,7 @@ from contracts.domestic_sentiment import DomesticSentimentAudit
 from datasource.env_loader import load_dotenv_safe
 from datasource.cyclical_monitor import run_cyclical_sector_monitor
 from datasource.polymarket_radar import PolymarketWorldRadar, evaluate_polymarket_inflections
+from datasource.valuation_engine import load_valuations_map
 from jobs.valuation_daily import run_valuation_daily
 from datasource.notifier import notify_deltachat
 from datasource.global_market_fetcher import (
@@ -309,6 +310,20 @@ def run_from_disk(
         domestic_snapshots=snaps_by_code,
         cyclical_status=cyc_rows,
     )
+    # ST/退市风险排雷：若本地 valuations.json 已标记 st_risk_level == "HIGH"，禁止入 focus_waiting 与买点预案
+    val_map_local = load_valuations_map(topdown_dir / "valuations.json")
+    st_high_codes = {
+        c for c, v in val_map_local.items()
+        if isinstance(v, dict) and v.get("st_risk_level") == "HIGH"
+    }
+    if st_high_codes:
+        pool_snap.focus_waiting = [e for e in pool_snap.focus_waiting if e.code not in st_high_codes]
+        if not dry_run:
+            cur_plans = store.load_pending_plans()
+            safe_plans = [p for p in cur_plans if p.code not in st_high_codes]
+            if len(safe_plans) != len(cur_plans):
+                store.save_pending_plans(safe_plans)
+
     if not dry_run:
         pool_mgr.save_snapshot(pool_snap, topdown_dir / "auto_pool.json")
         saved_sessions = save_llm_sessions_to_disk(
