@@ -19,8 +19,13 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, Query
 
 from datasource.local_data_adapter import load_breadth_from_sentiment
+from datasource.valuation_engine import (
+    enrich_cyclical_with_valuations,
+    enrich_pool_with_valuations,
+    load_valuations_map,
+)
 from engines.regime_gate import RegimeGateEngine
-from jobs import hourly_macro_watch, topdown_daily
+from jobs import hourly_macro_watch, topdown_daily, valuation_daily
 
 router = APIRouter(prefix="/api/topdown", tags=["topdown"])
 
@@ -66,6 +71,16 @@ def get_overview_payload(data_root: Optional[Path] = None) -> Dict[str, Any]:
     event_timeline = _read_json(td_dir / "event_timeline.json", {"updated_at": "", "events": {}})
 
     # 计算当前全局市场闸门状态
+    valuations_map = load_valuations_map(td_dir / "valuations.json")
+    resolved_cyc = cyclical_status or [
+        dict(cy, source=f"主线:{c.get('theme','')}")
+        for c in chain_analyses
+        for cy in (c.get("cyclical_assessments") or [])
+    ]
+    if valuations_map:
+        enrich_pool_with_valuations(auto_pool, valuations_map)
+        enrich_cyclical_with_valuations(resolved_cyc, valuations_map)
+
     breadth = load_breadth_from_sentiment(
         root / "raw" / "sentiment.json",
         date=auto_pool.get("date") or "",
@@ -89,11 +104,7 @@ def get_overview_payload(data_root: Optional[Path] = None) -> Dict[str, Any]:
             "auto_pool": auto_pool,
             "chain_analyses": chain_analyses,
             "domestic_audits": domestic_audits,
-            "cyclical_status": cyclical_status or [
-                dict(cy, source=f"主线:{c.get('theme','')}")
-                for c in chain_analyses
-                for cy in (c.get("cyclical_assessments") or [])
-            ],
+            "cyclical_status": resolved_cyc,
             "polymarket_plans": polymarket_plans,
             "event_timeline": event_timeline,
             "strategic_whitelist": whitelist,
@@ -200,3 +211,16 @@ def _on_topdown_startup() -> None:
 # 若 main.py 使用 FastAPI lifespan，@router.on_event("startup") 不会被执行，因此在模块挂载时兜底启动
 if os.getenv("PYTEST_CURRENT_TEST") is None:
     start_hourly_watch_background()
+
+
+@router.post("/valuation/run")
+def topdown_valuation_run(
+    date: Optional[str] = Query(default=None),
+    offline: int = Query(default=0),
+) -> Dict[str, Any]:
+    res = valuation_daily.run_valuation_daily(
+        data_dir=_resolve_data_root(),
+        date=date,
+        offline=bool(offline),
+    )
+    return {"ok": True, "data": {"date": res.get("date"), "count": res.get("count"), "updated_at": res.get("updated_at")}}

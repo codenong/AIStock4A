@@ -94,11 +94,16 @@ class CyclicalWatchOutput(BaseModel):
 
 
 def is_favorable_cyclical(row: Dict[str, Any]) -> bool:
-    return (
-        row.get("supply_cycle_stage") in ("深度出清", "温和去化")
-        and "饱和" not in str(row.get("demand_saturation") or "")
+    demand_ok = (
+        "饱和" not in str(row.get("demand_saturation") or "")
         and "过剩" not in str(row.get("demand_saturation") or "")
     )
+    if not demand_ok:
+        return False
+    if row.get("supply_cycle_stage") in ("深度出清", "温和去化"):
+        return True
+    # 红利/高股息防守板块在供需“平衡震荡”时也允许映射标的，以便参与估值赔率横向对比
+    return "红利" in str(row.get("sub_sector") or "") and row.get("supply_cycle_stage") == "平衡震荡"
 
 
 def discover_cyclical_watch_stocks(

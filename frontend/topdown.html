@@ -101,6 +101,7 @@
       <div class="actions">
         <a href="/static/index.html" class="btn" style="text-decoration:none;">返回主看板</a>
         <button class="btn" onclick="triggerHourlyWatch()">巡检观察事件</button>
+        <button class="btn" onclick="triggerValuationRun()" title="更新大资金底价与赔率估值">💎 更新估值</button>
         <button class="btn" onclick="triggerRun(1)">干跑预览</button>
         <button class="btn btn-primary" onclick="triggerRun(0)">强制运行一次</button>
         <button id="refreshBtn" class="btn" onclick="manualRefresh()" title="强制开启整点5分钟自动刷新，点击立即刷新">🔄 立即刷新 (最后刷新: <span id="lastRefreshMsg">--:--:--</span>)</button>
@@ -200,14 +201,19 @@
       const bn = item.is_bottleneck ? '<span class="badge badge-green">卡脖子环节</span>' : '';
       const cats = (item.catalysts || []).join("；") || "暂无";
       const fals = (item.falsification_signals || []).join("；") || "暂无";
+      const val = item.valuation;
+      const oddsCls = val ? (val.odds >= 2.5 ? 'badge-green' : (val.odds >= 1.5 ? 'badge-amber' : 'badge-red')) : '';
+      const valBadge = val ? `<span class="badge ${oddsCls}" title="${val.anchor_note || ''}">赔率 ${val.odds}:1</span>` : '';
+      const valLine = val ? `<div class="item-meta" style="color:#94a3b8;">估值锚: 现价 ${val.price} · 共识底价 ${val.floor_price}(${val.downside_pct >= 0 ? '+' : ''}${val.downside_pct}%) · 中枢 ${val.mid_price}(+${val.upside_pct}%) · ${val.anchor_note || ''}</div>` : '';
       return `
         <div class="item-card ${defaultOpen ? 'open' : ''}">
           <div class="item-summary" style="cursor:pointer;" onclick="this.parentElement.classList.toggle('open')">
             <div class="item-head">
               <span class="item-title">${item.name} (${item.code})</span>
-              <div>${bn} ${prot} <span class="badge badge-blue">${item.weinstein_stage_label || ('阶段'+item.weinstein_stage)}</span></div>
+              <div>${valBadge} ${bn} ${prot} <span class="badge badge-blue">${item.weinstein_stage_label || ('阶段'+item.weinstein_stage)}</span></div>
             </div>
             <div class="item-meta">主线: ${item.theme} · 环节: ${item.sub_sector} · 周期: ${item.horizon_tier} · ${item.current_info}</div>
+            ${valLine}
           </div>
           <div class="item-detail">
             <div><strong>大背景逻辑：</strong>${item.background_summary}</div>
@@ -305,7 +311,18 @@
             const stockHtml = stocks.length
               ? stocks.map(s => {
                   const stTag = s.weinstein_stage_label ? ` · ${s.weinstein_stage_label}` : "";
-                  return `<span class="badge badge-blue" style="margin:2px 4px 2px 0;" title="${(s.reason||"").replace(/"/g, "&quot;")}">${s.name}(${s.code}${stTag})</span>`;
+                  const v = s.valuation;
+                  let vHtml = "";
+                  if (v) {
+                    const oCls = v.odds >= 2.5 ? "badge-green" : (v.odds >= 1.5 ? "badge-amber" : "badge-red");
+                    const divStr = v.dividend_yield_pct != null ? ` · 股息${v.dividend_yield_pct}%` : "";
+                    const pbStr = v.pb != null ? ` · PB ${v.pb}` : "";
+                    vHtml = `<div style="font-size:11px;color:#cbd5e1;margin:2px 0 6px 2px;" title="${(v.anchor_note||"").replace(/"/g, "&quot;")}">` +
+                      `<span class="badge ${oCls}" style="font-size:11px;padding:1px 6px;">赔率 ${v.odds}:1 (${v.odds_label})</span> ` +
+                      `现价 ${v.price} | 底价 ${v.floor_price}(${v.downside_pct >= 0 ? '+' : ''}${v.downside_pct}%) | 中枢 ${v.mid_price}(+${v.upside_pct}%)${pbStr}${divStr}` +
+                      `</div>`;
+                  }
+                  return `<div><span class="badge badge-blue" style="margin:2px 4px 2px 0;" title="${(s.reason||"").replace(/"/g, "&quot;")}">${s.name}(${s.code}${stTag})</span>${vHtml}</div>`;
                 }).join("")
               : '<span style="color:var(--muted);font-size:12px;">暂不观察（周期未出清或需求过剩）</span>';
             return `<tr>
@@ -512,6 +529,20 @@
         await loadOverview();
       } catch (e) {
         msg.textContent = "运行失败: " + e.message;
+      }
+    }
+
+    async function triggerValuationRun() {
+      const msg = document.getElementById("statusMsg");
+      msg.textContent = "正在更新大资金赔率估值...";
+      try {
+        const res = await fetch("/api/topdown/valuation/run", { method: "POST" });
+        const json = await res.json();
+        const d = json.data || {};
+        msg.textContent = `估值已更新 (${d.count || 0} 只标的)`;
+        await loadOverview();
+      } catch (e) {
+        msg.textContent = "估值更新失败: " + e.message;
       }
     }
 

@@ -1,0 +1,363 @@
+"""
+Stage 43: 独立大资金赔率估值引擎 (Institutional Valuation & Odds Engine)
+完全解耦设计：
+- 本模块负责抓取/读取估值快照、结合多年收盘价分布计算“共识底价(下跌空间)、合理中枢价(上涨空间)、赔率”。
+- 由独立盘后任务 jobs/valuation_daily.py 每日更新落盘至 data/topdown/valuations.json。
+- topdown_daily 与看板 API 仅从本地 valuations.json 读取并挂载，不直接发起估值网络请求。
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+from statistics import median
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
+
+from datasource.global_market_fetcher import fetch_ashare_kline_tencent, normalize_ashare_code
+
+
+def _percentile(values: Sequence[float], q: float) -> float:
+    """线性插值分位数 (q in [0, 1])。"""
+    clean = sorted(float(v) for v in values if v is not None and float(v) > 0)
+    if not clean:
+        return 0.0
+    if len(clean) == 1:
+        return clean[0]
+    pos = max(0.0, min(1.0, q)) * (len(clean) - 1)
+    lo = int(math.floor(pos))
+    hi = int(math.ceil(pos))
+    if lo == hi:
+        return clean[lo]
+    frac = pos - lo
+    return clean[lo] * (1.0 - frac) + clean[hi] * frac
+
+
+def infer_valuation_model(sector_or_theme: str = "") -> str:
+    """根据行业/主题自动匹配大资金估值锚类型: dividend | cyclical | growth。"""
+    text = str(sector_or_theme or "").lower()
+    if any(k in text for k in ("红利", "煤炭", "银行", "公用事业", "电力", "水电", "火电", "高速")):
+        return "dividend"
+    if any(
+        k in text
+        for k in (
+            "周期", "航运", "油运", "集运", "造船", "海工", "养殖", "生猪",
+            "化工", "铜", "铝", "有色", "稀土", "锂", "钨", "锑", "钢铁", "水泥",
+        )
+    ):
+        return "cyclical"
+    return "growth"
+
+
+def _to_eastmoney_secid(code: str) -> Optional[str]:
+    norm = normalize_ashare_code(code)
+    if not norm or len(norm) != 8:
+        return None
+    if norm.startswith("sh"):
+        return f"1.{norm[2:]}"
+    if norm.startswith(("sz", "bj")):
+        return f"0.{norm[2:]}"
+    return None
+
+
+def fetch_eastmoney_valuation_snapshot(code: str, timeout: float = 6.0) -> Optional[Dict[str, Any]]:
+    """从东方财富公开接口获取单只A股实时价格、PB、PE(TTM)、股息率与总市值。"""
+    secid = _to_eastmoney_secid(code)
+    if not secid:
+        return None
+    params = urllib.parse.urlencode(
+        {
+            "secid": secid,
+            "fields": "f43,f57,f58,f116,f162,f167,f171",
+            "ut": "fa5fd1943c7b386f172d6893dbfba10b",
+        }
+    )
+    url = f"https://push2.eastmoney.com/api/qt/stock/get?{params}"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
+            "Referer": "https://quote.eastmoney.com/",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = json.loads(resp.read().decode("utf-8"))
+        d = raw.get("data") or {}
+        if not d:
+            return None
+
+        def _num(val: Any, scale: float = 1.0) -> Optional[float]:
+            if val is None or val == "-" or val == "":
+                return None
+            try:
+                return round(float(val) / scale, 4)
+            except Exception:
+                return None
+
+        price = _num(d.get("f43"), 100.0)
+        pe_ttm = _num(d.get("f162"), 100.0)
+        pb = _num(d.get("f167"), 100.0)
+        total_mv_raw = _num(d.get("f116"), 1.0)
+        # 东方财富 f171 常见为百分比*100 或直接百分比，做安全归一化
+        div_raw = _num(d.get("f171"), 1.0)
+        dividend_yield_pct = None
+        if div_raw is not None:
+            dividend_yield_pct = round(div_raw / 100.0 if div_raw > 25 else div_raw, 2)
+
+        if not price or price <= 0:
+            return None
+        return {
+            "code": normalize_ashare_code(code),
+            "name": str(d.get("f58") or "").strip(),
+            "price": round(price, 2),
+            "pe_ttm": round(pe_ttm, 2) if pe_ttm is not None else None,
+            "pb": round(pb, 2) if pb is not None else None,
+            "dividend_yield_pct": dividend_yield_pct,
+            "total_mv_yi": round(total_mv_raw / 1e8, 2) if total_mv_raw else None,
+        }
+    except Exception:
+        return None
+
+
+def compute_institutional_odds(
+    *,
+    code: str,
+    price: float,
+    closes: Sequence[float],
+    pb: Optional[float] = None,
+    pe_ttm: Optional[float] = None,
+    dividend_yield_pct: Optional[float] = None,
+    sector_or_theme: str = "",
+    name: str = "",
+    date: str = "",
+) -> Dict[str, Any]:
+    """
+    大资金赔率估值核心计算：
+    - 先算共识底价 floor_price (P_floor) 与下跌空间 downside_pct
+    - 再算合理中枢价 mid_price (P_mid) 与上涨空间 upside_pct
+    - 得出赔率 odds = upside / downside
+    """
+    cur_price = float(price or 0.0)
+    valid_closes = [float(c) for c in closes if c is not None and float(c) > 0]
+    if cur_price <= 0 and valid_closes:
+        cur_price = valid_closes[-1]
+    if cur_price <= 0:
+        return {}
+
+    model = infer_valuation_model(sector_or_theme)
+    p15 = _percentile(valid_closes, 0.15) if valid_closes else cur_price * 0.85
+    p50 = _percentile(valid_closes, 0.50) if valid_closes else cur_price * 1.15
+    hi = max(valid_closes) if valid_closes else cur_price
+    lo = min(valid_closes) if valid_closes else cur_price
+    price_pos_pct = round(((cur_price - lo) / (hi - lo) * 100.0), 1) if hi > lo else 50.0
+    drawdown_from_high_pct = round(((cur_price - hi) / hi * 100.0), 1) if hi > 0 else 0.0
+
+    # 推算当前每股净资产(bps)、每股收益(eps_ttm)、每股分红(dps)
+    bps = (cur_price / pb) if (pb and pb > 0) else None
+    eps_ttm = (cur_price / pe_ttm) if (pe_ttm and pe_ttm > 0) else None
+    dps = (cur_price * (dividend_yield_pct / 100.0)) if (dividend_yield_pct and dividend_yield_pct > 0) else None
+
+    floor_price = 0.0
+    mid_price = 0.0
+    anchor_note = ""
+
+    if model == "dividend" and dps and dps > 0:
+        # 红利型：5.0% 股息率作共识硬底，3.5% 作合理估值中枢
+        floor_price = dps / 0.05
+        mid_price = dps / 0.035
+        anchor_note = f"5.0%股息率底 · 3.5%中枢(当前股息{dividend_yield_pct:.2f}%)"
+    elif model == "growth" and eps_ttm and eps_ttm > 0 and valid_closes:
+        # 成长制造：用历史保守 PE 15% 分位作去泡沫底，50% 分位作合理中枢
+        pe_series = [c / eps_ttm for c in valid_closes]
+        pe_p15 = max(8.0, _percentile(pe_series, 0.15))
+        pe_p50 = max(pe_p15 * 1.25, _percentile(pe_series, 0.50))
+        floor_price = eps_ttm * pe_p15
+        mid_price = eps_ttm * pe_p50
+        anchor_note = f"保守PE{pe_p15:.1f}x作底 · 中枢PE{pe_p50:.1f}x"
+    elif bps and bps > 0 and valid_closes:
+        # 强周期/重资产（或亏损成长股兜底）：历史 PB 15% 分位作重置成本底，50% 分位作均值回归中枢
+        pb_series = [c / bps for c in valid_closes]
+        pb_p15 = max(0.6, _percentile(pb_series, 0.15))
+        pb_p50 = max(pb_p15 * 1.20, _percentile(pb_series, 0.50))
+        floor_price = bps * pb_p15
+        mid_price = bps * pb_p50
+        anchor_note = f"PB15%分位({pb_p15:.2f}x)作底 · 中枢PB({pb_p50:.2f}x)"
+    else:
+        # 纯价格分位兜底
+        floor_price = p15
+        mid_price = max(p50, p15 * 1.20)
+        anchor_note = "多年价格15%分位作底 · 50%分位作中枢"
+
+    floor_price = round(max(0.01, floor_price), 2)
+    mid_price = round(max(floor_price * 1.05, mid_price), 2)
+
+    # 下跌空间 (正数表示离底价还有多少跌幅风险；负数表示已跌破底价具有安全垫)
+    downside_risk_pct = round((cur_price - floor_price) / cur_price * 100.0, 1)
+    # 展示口径：下跌空间写成 -10.4% (若现价已低于底价则为 +x% 安全垫)
+    downside_display_pct = round((floor_price - cur_price) / cur_price * 100.0, 1)
+    upside_pct = round((mid_price - cur_price) / cur_price * 100.0, 1)
+
+    if upside_pct <= 0:
+        odds = 0.0
+    elif downside_risk_pct <= 1.0:
+        # 现价已经贴近或低于共识底价
+        odds = 9.9
+    else:
+        odds = round(min(9.9, upside_pct / downside_risk_pct), 2)
+
+    if odds >= 2.5:
+        odds_tier = "HIGH_ODDS"
+        odds_label = "高赔率安全垫"
+    elif odds >= 1.5:
+        odds_tier = "MEDIUM_ODDS"
+        odds_label = "赔率中等"
+    else:
+        odds_tier = "LOW_ODDS"
+        odds_label = "赔率偏低"
+
+    pb_pct = None
+    if bps and bps > 0 and valid_closes and pb is not None:
+        pb_vals = [c / bps for c in valid_closes]
+        pb_pct = round(sum(1 for x in pb_vals if x <= pb) / len(pb_vals) * 100.0, 1)
+
+    return {
+        "code": normalize_ashare_code(code),
+        "name": name,
+        "date": date or datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+        "valuation_model": model,
+        "price": round(cur_price, 2),
+        "pb": pb,
+        "pb_percentile": pb_pct,
+        "pe_ttm": pe_ttm,
+        "dividend_yield_pct": dividend_yield_pct,
+        "price_pos_pct": price_pos_pct,
+        "drawdown_from_high_pct": drawdown_from_high_pct,
+        "floor_price": floor_price,
+        "downside_pct": downside_display_pct,
+        "mid_price": mid_price,
+        "upside_pct": upside_pct,
+        "odds": odds,
+        "odds_tier": odds_tier,
+        "odds_label": odds_label,
+        "anchor_note": anchor_note,
+    }
+
+
+def evaluate_stock_valuation(
+    code: str,
+    *,
+    sector_or_theme: str = "",
+    name: str = "",
+    closes: Optional[Sequence[float]] = None,
+    date: str = "",
+    snapshot_fetcher: Optional[Callable[[str], Optional[Dict[str, Any]]]] = None,
+    kline_fetcher: Optional[Callable[[str, int], List[Any]]] = None,
+) -> Optional[Dict[str, Any]]:
+    """拉取单只标的估值快照与多年收盘价，输出大资金赔率估值字典。"""
+    norm = normalize_ashare_code(code)
+    if not norm:
+        return None
+
+    snap_fn = snapshot_fetcher or fetch_eastmoney_valuation_snapshot
+    snap = snap_fn(norm) or {}
+
+    close_list: List[float] = [float(c) for c in (closes or []) if c is not None and float(c) > 0]
+    if len(close_list) < 60:
+        kf = kline_fetcher or fetch_ashare_kline_tencent
+        try:
+            bars = kf(norm, 750)
+            fetched = [float(b[2]) for b in bars if len(b) >= 3 and float(b[2] or 0) > 0]
+            if len(fetched) > len(close_list):
+                close_list = fetched
+        except Exception:
+            pass
+
+    price = float(snap.get("price") or (close_list[-1] if close_list else 0.0))
+    if price <= 0:
+        return None
+
+    res = compute_institutional_odds(
+        code=norm,
+        price=price,
+        closes=close_list,
+        pb=snap.get("pb"),
+        pe_ttm=snap.get("pe_ttm"),
+        dividend_yield_pct=snap.get("dividend_yield_pct"),
+        sector_or_theme=sector_or_theme,
+        name=name or str(snap.get("name") or ""),
+        date=date,
+    )
+    if snap.get("total_mv_yi") is not None and res:
+        res["total_mv_yi"] = snap["total_mv_yi"]
+    return res
+
+
+class ValuationStore:
+    """负责 data/topdown/valuations.json 的落盘读写。"""
+
+    def __init__(self, path: Path):
+        self.path = Path(path)
+
+    def load(self) -> Dict[str, Any]:
+        if not self.path.exists():
+            return {"updated_at": "", "date": "", "items": {}}
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and isinstance(raw.get("items"), dict):
+                return raw
+        except Exception:
+            pass
+        return {"updated_at": "", "date": "", "items": {}}
+
+    def save(self, data: Dict[str, Any]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def load_valuations_map(valuations_path: Path) -> Dict[str, Dict[str, Any]]:
+    return ValuationStore(valuations_path).load().get("items", {})
+
+
+def enrich_cyclical_with_valuations(
+    cyc_rows: List[Dict[str, Any]],
+    valuations_map: Dict[str, Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """纯本地将 valuations.json 的估值赔率挂载到强周期标的，并按赔率降序排列。"""
+    if not cyc_rows or not valuations_map:
+        return cyc_rows
+    for row in cyc_rows:
+        stocks = row.get("watch_stocks") or []
+        for st in stocks:
+            code = normalize_ashare_code(str(st.get("code") or ""))
+            if code and code in valuations_map:
+                st["valuation"] = valuations_map[code]
+        stocks.sort(
+            key=lambda s: float((s.get("valuation") or {}).get("odds") or -1.0),
+            reverse=True,
+        )
+    return cyc_rows
+
+
+def enrich_pool_with_valuations(
+    pool_dict: Dict[str, Any],
+    valuations_map: Dict[str, Dict[str, Any]],
+) -> Dict[str, Any]:
+    """纯本地将 valuations.json 挂载到 auto_pool 各分组条目中。"""
+    if not pool_dict or not valuations_map:
+        return pool_dict
+    for key in ("focus_waiting", "held_protected"):
+        for item in pool_dict.get(key) or []:
+            code = normalize_ashare_code(str(item.get("code") or ""))
+            if code and code in valuations_map:
+                item["valuation"] = valuations_map[code]
+    by_h = pool_dict.get("watchlist_by_horizon") or {}
+    for tier_items in by_h.values():
+        for item in tier_items or []:
+            code = normalize_ashare_code(str(item.get("code") or ""))
+            if code and code in valuations_map:
+                item["valuation"] = valuations_map[code]
+    return pool_dict
