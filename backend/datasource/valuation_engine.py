@@ -288,6 +288,29 @@ ST_HIGH_KEYWORDS = (
     "净资产为负",
 )
 
+ST_ROUTINE_EXEMPT_KEYWORDS = (
+    "情况汇总表",
+    "汇总表",
+    "专项说明",
+    "专项审核报告",
+    "专项报告",
+    "鉴证报告",
+    "核查意见",
+    "撤销退市风险警示",
+    "撤销其他风险警示",
+    "不适用",
+)
+
+ST_FORCE_RISK_OVERRIDE = (
+    "违规",
+    "责令改正",
+    "未归还",
+    "无法归还",
+    "立案",
+    "处罚",
+    "警示函",
+)
+
 ST_WARN_KEYWORDS = (
     "业绩预亏",
     "大幅亏损",
@@ -486,6 +509,8 @@ def check_pre_st_risk(
         title = str(n.get("title") or "")
         dt = str(n.get("date") or "")
         prefix = f"[{dt}] " if dt else ""
+        if any(ex in title for ex in ST_ROUTINE_EXEMPT_KEYWORDS) and not any(ov in title for ov in ST_FORCE_RISK_OVERRIDE):
+            continue
         if any(kw in title for kw in ST_HIGH_KEYWORDS):
             high_hit = True
             reasons.append(f"高危公告: {prefix}{title}")
