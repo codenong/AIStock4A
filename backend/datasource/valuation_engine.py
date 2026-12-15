@@ -289,8 +289,33 @@ def compute_institutional_odds(
     if inferred_stage is None and valid_closes:
         inferred_stage = _infer_weinstein_stage(valid_closes)
 
+    # 强周期高景气期防PB锚失真：当ROE>=15%且动态PE<=15x，但历史PB中枢显著低于现价(<0.85x)时，提示高景气PB锚失真
+    eff_roe_pct: Optional[float] = None
+    if pb and pb > 0 and pe_ttm and pe_ttm > 0:
+        roe_ttm = (pb / pe_ttm) * 100.0
+        if deduct_eps_ttm is not None and bps and bps > 0:
+            roe_ded = (deduct_eps_ttm / bps) * 100.0
+            eff_roe_pct = min(roe_ttm, roe_ded)
+        else:
+            eff_roe_pct = roe_ttm
+
+    boom_pb_distorted = (
+        model == "cyclical"
+        and eff_roe_pct is not None
+        and eff_roe_pct >= 15.0
+        and pe_ttm is not None
+        and 0 < pe_ttm <= 15.0
+        and mid_price < cur_price * 0.85
+    )
+
     below_floor = cur_price <= floor_price
-    if below_floor and upside_pct > 0:
+    if boom_pb_distorted:
+        odds = None
+        odds_tier = "BOOM_PB_DISTORTED"
+        odds_label = f"高景气PB锚失真(ROE~{eff_roe_pct:.0f}% · PE {pe_ttm:.1f}x)"
+        rank_score = 0.8 if inferred_stage == 4 else 1.4
+        anchor_note = f"⚠️ 景气高点ROE({eff_roe_pct:.1f}%)跃升导致历史PB({pb_p50:.2f}x)失真，当前动态PE {pe_ttm:.1f}x，严禁机械套用历史底价"
+    elif below_floor and upside_pct > 0:
         odds = None
         if inferred_stage == 4:
             odds_tier = "BELOW_FLOOR_FALLING"
@@ -633,6 +658,59 @@ def _annualize_revenue(revenue: Optional[float], report_date: str) -> Optional[f
     return revenue * factor_map.get(mmdd, 1.0)
 
 
+def _compute_qoq_profit_warning(reports: Sequence[Dict[str, Any]]) -> Optional[str]:
+    """从累计季报拆解单季净利润（优先扣非，缺省归母），检测最近一季环比失速(<= -40%)或转亏。"""
+    if not reports:
+        return None
+    by_year: Dict[str, Dict[str, Dict[str, Any]]] = {}
+    for r in reports:
+        rd = str(r.get("report_date") or "")[:10]
+        if len(rd) != 10:
+            continue
+        by_year.setdefault(rd[:4], {})[rd[5:10]] = r
+
+    def _pick(rep: Optional[Dict[str, Any]], key: str) -> Optional[float]:
+        if not rep or rep.get(key) is None:
+            return None
+        return float(rep[key])
+
+    q_list: List[Dict[str, Any]] = []
+    q_order = [("03-31", None, "Q1"), ("06-30", "03-31", "Q2"), ("09-30", "06-30", "Q3"), ("12-31", "09-30", "Q4")]
+    for yr in sorted(by_year.keys(), reverse=True):
+        ymap = by_year[yr]
+        for mmdd, prev_mmdd, qname in reversed(q_order):
+            cur = ymap.get(mmdd)
+            if not cur:
+                continue
+            prev = ymap.get(prev_mmdd) if prev_mmdd else None
+            if prev_mmdd and not prev:
+                continue
+            # 优先使用扣非净利润，若任一季缺失则回退归母净利润
+            cur_ded, prev_ded = _pick(cur, "deduct_net_profit"), (_pick(prev, "deduct_net_profit") if prev else 0.0)
+            cur_np, prev_np = _pick(cur, "net_profit"), (_pick(prev, "net_profit") if prev else 0.0)
+            val: Optional[float] = None
+            if cur_ded is not None and (prev is None or prev_ded is not None):
+                val = cur_ded - (prev_ded or 0.0)
+            elif cur_np is not None and (prev is None or prev_np is not None):
+                val = cur_np - (prev_np or 0.0)
+            if val is not None:
+                q_list.append({"report_date": f"{yr}-{mmdd}", "label": f"{yr}{qname}", "val": val})
+
+    if len(q_list) < 2:
+        return None
+    latest_q, prev_q = q_list[0], q_list[1]
+    prev_val = float(prev_q["val"])
+    cur_val = float(latest_q["val"])
+    if prev_val <= 0:
+        return None
+    if cur_val < 0:
+        return f"单季盈利转亏({latest_q['label']} {cur_val/1e8:.2f}亿 vs 上季{prev_val/1e8:.2f}亿)"
+    qoq_pct = (cur_val - prev_val) / prev_val * 100.0
+    if qoq_pct <= -40.0:
+        return f"单季盈利环比失速({latest_q['label']}环比{qoq_pct:.0f}%)"
+    return None
+
+
 def check_pre_st_risk(
     code: str,
     *,
@@ -851,6 +929,9 @@ def evaluate_stock_valuation(
             debt = reports[0].get("debt_ratio")
             if debt is not None and debt >= 75.0 and "银行" not in str(sector_or_theme):
                 warnings.append(f"高负债率{debt:.1f}%(防资产减值塌方)")
+            qoq_warn = _compute_qoq_profit_warning(reports)
+            if qoq_warn:
+                warnings.append(qoq_warn)
             bps_vals = [float(r["bps"]) for r in reports if r.get("bps") is not None and float(r["bps"]) > 0]
             if len(bps_vals) >= 2:
                 latest_bps = bps_vals[0]

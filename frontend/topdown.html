@@ -210,6 +210,11 @@
         if (val.st_risk_level === 'HIGH') {
           valBadge = `<span class="badge badge-red" title="${(val.st_risk_reasons||[]).join('；')}">🚨 疑似ST排雷</span>`;
           valLine = `<div class="item-meta" style="color:#fca5a5;">ST风险预警: 现价 ${val.price} · ${(val.st_risk_reasons||[]).join('；') || val.anchor_note}</div>`;
+        } else if (val.odds_tier === 'BOOM_PB_DISTORTED') {
+          const rw = (val.risk_warnings || []);
+          const rwBadge = rw.length ? ` <span class="badge badge-amber" title="${rw.join('；')}">⚠️ ${rw.join('；')}</span>` : '';
+          valBadge = `<span class="badge badge-amber" title="${val.anchor_note || ''}">⚠️ ${val.odds_label}</span>${liqBadge}${rwBadge}`;
+          valLine = `<div class="item-meta" style="color:#fcd34d;">估值锚: 现价 ${val.price}${liqStr} · 动态PE ${val.pe_ttm ?? '-'}x · 历史参考PB底 ${val.floor_price}(已失真) · ${val.anchor_note || ''}</div>`;
         } else if (val.odds_tier === 'BELOW_FLOOR_FALLING') {
           const upSign = val.upside_pct >= 0 ? '+' : '';
           valBadge = `<span class="badge badge-amber" title="${val.anchor_note || ''}">⚠️ ${val.odds_label}</span>${liqBadge}`;
@@ -349,6 +354,13 @@
                       vHtml = `<div style="font-size:11px;color:#fca5a5;margin:2px 0 6px 2px;" title="${(v.st_risk_reasons||[]).join('；').replace(/"/g, '&quot;')}">` +
                         `<span class="badge badge-red" style="font-size:11px;padding:1px 6px;">🚨 疑似ST风险(排除)</span> ` +
                         `现价 ${v.price}${pbStr}${divStr} · ${(v.st_risk_reasons||[]).join('；') || v.anchor_note}` +
+                        `</div>`;
+                    } else if (v.odds_tier === "BOOM_PB_DISTORTED") {
+                      const rw = (v.risk_warnings || []);
+                      const rwHtml = rw.length ? ` <span class="badge badge-amber" style="font-size:11px;padding:1px 6px;" title="${rw.join('；').replace(/"/g, '&quot;')}">⚠️ ${rw.join('；')}</span>` : '';
+                      vHtml = `<div style="font-size:11px;color:#fcd34d;margin:2px 0 6px 2px;" title="${(v.anchor_note||"").replace(/"/g, "&quot;")}">` +
+                        `<span class="badge badge-amber" style="font-size:11px;padding:1px 6px;">⚠️ ${v.odds_label}</span>${liqBadge}${rwHtml} ` +
+                        `现价 ${v.price} | 动态PE ${v.pe_ttm ?? '-'}x | 历史参考PB底 ${v.floor_price}(失真)${pbStr}${divStr}${liqStr}` +
                         `</div>`;
                     } else if (v.odds_tier === "BELOW_FLOOR_FALLING") {
                       const upSign = v.upside_pct >= 0 ? '+' : '';
