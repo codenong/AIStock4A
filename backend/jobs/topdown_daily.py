@@ -20,6 +20,7 @@ from contracts.domestic_sentiment import DomesticSentimentAudit
 from datasource.env_loader import load_dotenv_safe
 from datasource.cyclical_monitor import run_cyclical_sector_monitor
 from datasource.polymarket_radar import PolymarketWorldRadar, evaluate_polymarket_inflections
+from jobs.valuation_daily import run_valuation_daily
 from datasource.notifier import notify_deltachat
 from datasource.global_market_fetcher import (
     OpenAICompatibleLLMClient,
@@ -322,6 +323,18 @@ def run_from_disk(
                 f"[DEBUG] LLM 会话日志已保存: {topdown_dir / 'llm_session' / run_date} ({saved_sessions} 个 .txt.gz)",
                 file=sys.stderr,
             )
+
+        # 自动增量补算缺失或非当日的标的估值（已算过的同日股票直接复用，无需额外配置定时任务）
+        try:
+            run_valuation_daily(
+                data_dir=root,
+                date=run_date,
+                incremental_only=True,
+                debug=debug,
+            )
+        except Exception as exc:
+            if debug:
+                print(f"[WARN] 增量估值补算失败(不影响主流程): {exc}", file=sys.stderr)
 
     payload = summary_to_api_payload(summary)
     blocked_by_defense = 0

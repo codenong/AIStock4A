@@ -108,6 +108,7 @@ def run_valuation_daily(
     date: Optional[str] = None,
     codes: Optional[List[str]] = None,
     offline: bool = False,
+    incremental_only: bool = False,
     debug: bool = False,
     snapshot_fetcher=None,
     kline_fetcher=None,
@@ -126,7 +127,13 @@ def run_valuation_daily(
         kline_fetcher = lambda _c, _n=750: []
 
     updated = 0
+    skipped = 0
     for code, meta in targets.items():
+        if incremental_only:
+            prev_item = items.get(code)
+            if isinstance(prev_item, dict) and prev_item.get("date") == run_date:
+                skipped += 1
+                continue
         val = evaluate_stock_valuation(
             code,
             sector_or_theme=meta.get("sector", ""),
@@ -148,7 +155,7 @@ def run_valuation_daily(
     }
     store.save(payload)
     if debug:
-        print(f"[DEBUG] data_dir={root_data} | 估值日报更新完成: 目标 {len(targets)} 只, 成功更新 {updated} 只", file=sys.stderr)
+        print(f"[DEBUG] data_dir={root_data} | 估值更新完成: 目标 {len(targets)} 只, 增量更新 {updated} 只, 复用今日缓存 {skipped} 只", file=sys.stderr)
     return payload
 
 
