@@ -59,6 +59,8 @@ def infer_valuation_model(sector_or_theme: str = "") -> str:
     text = str(sector_or_theme or "").lower()
     if any(k in text for k in ("红利", "煤炭", "银行", "公用事业", "电力", "水电", "火电", "高速")):
         return "dividend"
+    if any(k in text for k in ("电池", "储能")):
+        return "growth"
     if any(
         k in text
         for k in (

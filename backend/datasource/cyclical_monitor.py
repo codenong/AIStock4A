@@ -33,6 +33,7 @@ CORE_CYCLICAL_SECTORS: List[str] = [
     "煤炭开采与红利",
     "工业有色(铜与电解铝)",
     "稀土与小金属(锂/钨/锑)",
+    "锂电池与储能系统",
 ]
 
 STAGE_LABELS = {
@@ -43,7 +44,7 @@ STAGE_LABELS = {
 }
 
 CYCLICAL_SYSTEM_PROMPT = """你是专注于强周期行业产能周期的A股买方研究员。
-你必须对给定的全部强周期行业（航运、造船、养殖、化工、煤炭、工业有色铜铝、稀土与小金属），
+你必须对给定的全部强周期行业（航运、造船、养殖、化工、煤炭、工业有色铜铝、稀土与小金属、锂电池与储能系统），
 严格结合【供给侧拥挤/出清阶段】与【当前市场需求是否饱和/匮乏】做交叉评估。
 只输出合法 JSON 对象：
 {
@@ -291,7 +292,7 @@ def run_cyclical_sector_monitor(
     snippets: List[str] = []
     try:
         snippets = searcher(
-            "(tanker shipping freight OR shipbuilding orderbook OR China hog breeding) OR (coal price OR copper aluminum supply OR rare earth lithium tungsten)",
+            "(tanker shipping freight OR shipbuilding orderbook OR China hog breeding) OR (coal price OR copper aluminum supply OR rare earth lithium tungsten OR battery energy storage BESS)",
             theme=GlobalTheme.ENERGY_OIL,
             override_domains=["reuters.com", "ft.com", "bloomberg.com", "oilprice.com"],
             max_results=6,
@@ -299,7 +300,7 @@ def run_cyclical_sector_monitor(
     except Exception:
         pass
 
-    news_text = "\n".join(f"- {s}" for s in snippets) if snippets else "- （暂无最新外媒摘要，请结合当前全球航运运价、造船在手订单、生猪能繁母猪产能、化工开工率、煤炭安监供给与高股息、铜铝资本开支及稀土/锂/钨小金属出清与配额做基准周期评估）"
+    news_text = "\n".join(f"- {s}" for s in snippets) if snippets else "- （暂无最新外媒摘要，请结合当前全球航运运价、造船在手订单、生猪能繁母猪产能、化工开工率、煤炭安监供给与高股息、铜铝资本开支、稀土/锂/钨小金属及锂电池与储能系统产能出清做基准周期评估）"
     user_prompt = (
         f"【评估日期】{date}\n"
         f"【待评估强周期行业】{', '.join(CORE_CYCLICAL_SECTORS)}\n"
