@@ -19,7 +19,7 @@ from contracts.chain_contract import ChainAnalysisOutput
 from contracts.domestic_sentiment import DomesticSentimentAudit
 from datasource.env_loader import load_dotenv_safe
 from datasource.cyclical_monitor import run_cyclical_sector_monitor
-from datasource.polymarket_radar import PolymarketWorldRadar
+from datasource.polymarket_radar import PolymarketWorldRadar, evaluate_polymarket_inflections
 from datasource.notifier import notify_deltachat
 from datasource.global_market_fetcher import (
     OpenAICompatibleLLMClient,
@@ -158,9 +158,10 @@ def run_from_disk(
     active_llm = llm_client or OpenAICompatibleLLMClient()
 
     # 1. 自动拉取海外风向标 + Tavily + LLM 推演 (若当日尚未产出 chain_analyses.json 或 --force)
+    trigger_events = []
     chain_analyses = [] if force else load_chain_analyses(topdown_dir / "chain_analyses.json")
     if auto_fetch_global and (force or not chain_analyses):
-        _, fetched_analyses = run_global_source_pipeline(
+        trigger_events, fetched_analyses = run_global_source_pipeline(
             date=run_date,
             quote_provider=quote_provider,
             llm_client=active_llm,
@@ -238,16 +239,40 @@ def run_from_disk(
         if cyc_rows and not dry_run:
             cyc_path.write_text(json.dumps(cyc_rows, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    # 2.5 Polymarket 世界级事件前瞻预案（独立于常规风向标，不直接触发盲目追买）
+    # 2.5 Polymarket 世界级事件前瞻预案 + Stage 40 概率拐点与双确认防守
     pm_path = topdown_dir / "polymarket_plans.json"
-    if auto_fetch_global and (force or not pm_path.exists()):
+    pm_plans: List[Dict[str, Any]] = []
+    if pm_path.exists() and not force:
+        try:
+            pm_plans = json.loads(pm_path.read_text(encoding="utf-8"))
+        except Exception:
+            pm_plans = []
+    if auto_fetch_global and (force or not pm_plans):
         pm_plans = PolymarketWorldRadar().build_scenario_plans(
             date=run_date,
             llm_client=active_llm,
             debug=debug,
         )
-        if pm_plans and not dry_run:
-            pm_path.write_text(json.dumps(pm_plans, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    pm_inflections = evaluate_polymarket_inflections(
+        pm_plans,
+        topdown_dir / "polymarket_history.json",
+        date=run_date,
+        persist=not dry_run,
+    )
+    if pm_plans and not dry_run:
+        pm_path.write_text(json.dumps(pm_plans, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    down_themes = {
+        e.theme.value for e in trigger_events if getattr(e, "direction", "") == "DOWN"
+    }
+    for a in chain_analyses:
+        t_val = getattr(a.theme, "value", str(a.theme))
+        if "涨跌 -" in (getattr(a, "trigger_detail", "") or ""):
+            down_themes.add(t_val)
+    defense_themes = {
+        t for t in pm_inflections.get("active_high_risk_themes", {}) if t in down_themes
+    }
 
     if debug:
         print(
@@ -299,10 +324,32 @@ def run_from_disk(
             )
 
     payload = summary_to_api_payload(summary)
+    blocked_by_defense = 0
+    tightened_positions: List[str] = []
 
     if not dry_run:
         sections: List[str] = []
+        if defense_themes:
+            # 双确认防守：拦截受损主题的新买点预案，并收紧该主题已有持仓止损线至 <= 4%
+            theme_by_code = {e.code: e.theme for e in (pool_snap.focus_waiting + pool_snap.held_protected)}
+            cur_plans = store.load_pending_plans()
+            kept_plans = [p for p in cur_plans if theme_by_code.get(p.code, "") not in defense_themes]
+            blocked_by_defense = len(cur_plans) - len(kept_plans)
+            if blocked_by_defense > 0:
+                store.save_pending_plans(kept_plans)
+                payload["next_day_plans_created"] = max(0, payload.get("next_day_plans_created", 0) - blocked_by_defense)
 
+            cur_positions = store.load_positions()
+            pos_changed = False
+            for pos in cur_positions:
+                if theme_by_code.get(pos.code, "") in defense_themes and pos.effective_stop_loss_pct > 4.0:
+                    pos.effective_stop_loss_pct = 4.0
+                    tightened_positions.append(f"{pos.name}({pos.code})")
+                    pos_changed = True
+            if pos_changed:
+                store.save_positions(cur_positions)
+
+        sections: List[str] = []
         # 1) 全局闸门状态切换检测
         regime_file = topdown_dir / "last_regime.json"
         prev_regime = ""
@@ -347,6 +394,25 @@ def run_from_disk(
                 for e in new_focus[:6]
             )
             sections.append(f"🎯 重点关注池新增({len(new_focus)}): {focus_txt}")
+
+        if pm_inflections.get("escalated"):
+            esc_txt = "、".join(
+                f"{x['title']}({x['prob']*100:.1f}%)" for x in pm_inflections["escalated"]
+            )
+            sections.append(f"🚨 Polymarket 风险拐点预警: {esc_txt}")
+        if pm_inflections.get("cleared"):
+            clr_txt = "、".join(
+                f"{x['title']}({x['prob']*100:.1f}%)" for x in pm_inflections["cleared"]
+            )
+            sections.append(f"✅ Polymarket 风险警报解除(<3%): {clr_txt}")
+        if defense_themes:
+            def_txt = "、".join(sorted(defense_themes))
+            extra = []
+            if blocked_by_defense:
+                extra.append(f"拦截新买点 {blocked_by_defense} 笔")
+            if tightened_positions:
+                extra.append(f"收紧止损至4%: {','.join(tightened_positions)}")
+            sections.append(f"🛡️ 双确认防守({def_txt}): " + ("；".join(extra) if extra else "已进入防守观察"))
 
         if sections:
             msg = f"【TopDown 盘后战报 · {run_date}】闸门: {cur_regime}\n" + "\n".join(sections)

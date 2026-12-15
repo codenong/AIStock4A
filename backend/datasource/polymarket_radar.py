@@ -210,3 +210,126 @@ class PolymarketWorldRadar:
                 print(f"[WARN] Polymarket 情景预案推演 {ev.title[:30]} 失败: {exc}", file=sys.stderr)
                 plans.append({"event": asdict(ev), "analysis": None})
         return plans
+
+
+_RISK_CONTRACT_KEYWORDS = (
+    "default",
+    "recession",
+    "bankrupt",
+    "crash",
+    "blockade",
+    "war",
+    "strike",
+    "tariff",
+    "ban",
+    "shutdown",
+    "crisis",
+    "sanction",
+)
+
+
+def is_risk_contract(title: str) -> bool:
+    low = (title or "").lower()
+    return any(kw in low for kw in _RISK_CONTRACT_KEYWORDS)
+
+
+def evaluate_polymarket_inflections(
+    plans: List[Dict[str, Any]],
+    history_path: Path,
+    *,
+    date: str,
+    high_threshold: float = 0.15,
+    clear_threshold: float = 0.03,
+    jump_threshold: float = 0.05,
+    persist: bool = True,
+) -> Dict[str, Any]:
+    """
+    Stage 40: 跟踪 Polymarket 风险合约隐含概率的历史拐点：
+    - 风险升级 (ESCALATED): 风险合约概率 >= 15% 或 较上次跃升 >= +5%
+    - 警报解除 (CLEARED): 曾报警的风险合约回落至 < 3%
+    返回 {"escalated": [...], "cleared": [...], "active_high_risk_themes": {theme: max_prob}}
+    """
+    history: Dict[str, Dict[str, Any]] = {}
+    if history_path.exists():
+        try:
+            loaded = json.loads(history_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                history = loaded
+        except Exception:
+            history = {}
+
+    escalated: List[Dict[str, Any]] = []
+    cleared: List[Dict[str, Any]] = []
+    active_high_risk_themes: Dict[str, float] = {}
+
+    for item in plans:
+        ev = item.get("event")
+        if not isinstance(ev, dict):
+            continue
+        eid = str(ev.get("event_id") or ev.get("slug") or ev.get("title") or "")
+        title = str(ev.get("title") or "")
+        theme = str(ev.get("theme") or "")
+        prob = float(ev.get("yes_probability") or 0.0)
+        if not eid:
+            continue
+
+        prev_rec = history.get(eid) or {}
+        prev_prob = prev_rec.get("prev_prob")
+        was_alerted = bool(prev_rec.get("alerted", False))
+        delta = round(prob - float(prev_prob), 4) if prev_prob is not None else None
+        ev["prob_delta"] = delta
+
+        risk_flag = is_risk_contract(title)
+        status = "NORMAL"
+        now_alerted = was_alerted
+
+        if risk_flag:
+            jumped = delta is not None and delta >= jump_threshold
+            if prob >= high_threshold or jumped:
+                status = "ESCALATED"
+                now_alerted = True
+                escalated.append(
+                    {
+                        "event_id": eid,
+                        "title": title,
+                        "theme": theme,
+                        "prob": prob,
+                        "delta": delta,
+                    }
+                )
+            elif was_alerted and prob < clear_threshold:
+                status = "CLEARED"
+                now_alerted = False
+                cleared.append(
+                    {
+                        "event_id": eid,
+                        "title": title,
+                        "theme": theme,
+                        "prob": prob,
+                        "delta": delta,
+                    }
+                )
+            elif was_alerted:
+                status = "WATCHING"
+
+            if prob >= high_threshold and theme:
+                active_high_risk_themes[theme] = max(active_high_risk_themes.get(theme, 0.0), prob)
+
+        ev["alert_status"] = status
+        history[eid] = {
+            "title": title,
+            "theme": theme,
+            "prev_prob": prob,
+            "alerted": now_alerted,
+            "updated_at": date,
+        }
+
+    if persist and plans:
+        history_path.parent.mkdir(parents=True, exist_ok=True)
+        history_path.write_text(json.dumps(history, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    return {
+        "escalated": escalated,
+        "cleared": cleared,
+        "active_high_risk_themes": active_high_risk_themes,
+    }

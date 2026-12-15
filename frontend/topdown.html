@@ -342,7 +342,11 @@
           <div class="item-card open">
             <div class="item-head">
               <span class="item-title">${ev.title || '-'}</span>
-              <div><span class="badge badge-amber">隐含概率 ${probPct}%</span> <span class="badge badge-blue">24h量 $${Math.round(ev.volume_24h||0).toLocaleString()}</span></div>
+              <div>
+                ${ev.alert_status === "ESCALATED" ? '<span class="badge badge-red">🚨 风险升级</span> ' : (ev.alert_status === "CLEARED" ? '<span class="badge badge-green">✅ 警报解除</span> ' : (ev.alert_status === "WATCHING" ? '<span class="badge badge-amber">👀 持续警戒</span> ' : ''))}
+                <span class="badge badge-amber">隐含概率 ${probPct}%${ev.prob_delta != null ? ` (${ev.prob_delta >= 0 ? '+' : ''}${(ev.prob_delta*100).toFixed(1)}%)` : ''}</span>
+                <span class="badge badge-blue">24h量 $${Math.round(ev.volume_24h||0).toLocaleString()}</span>
+              </div>
             </div>
             ${body}
           </div>
