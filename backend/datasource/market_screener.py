@@ -442,7 +442,8 @@ def prefilter_market_candidates(
     rows: List[Dict[str, Any]],
     *,
     min_mv_yi: float = 50.0,
-    min_amount_yi: float = 0.8,
+    min_amount_yi: float = 1.5,
+    min_turnover_pct: float = 0.6,
     max_per_industry: int = 4,
     max_candidates: int = 60,
 ) -> List[Dict[str, Any]]:
@@ -461,6 +462,9 @@ def prefilter_market_candidates(
         mv = float(r.get("total_mv_yi") or 0.0)
         amt = float(r.get("amount_yi") or 0.0)
         if mv < min_mv_yi or amt < min_amount_yi:
+            continue
+        raw_turn = r.get("turnover_pct")
+        if raw_turn is not None and float(raw_turn) < min_turnover_pct:
             continue
         model = infer_valuation_model(ind)
         pb = _to_float(r.get("pb"))
@@ -521,7 +525,9 @@ def _load_or_fetch_snapshot_list(
     snapshot_list_fetcher: Optional[Callable[[], List[Dict[str, Any]]]],
     cache_ttl_sec: int = 14400,
     force_refresh: bool = False,
-    min_amount_yi: float = 0.8,
+    min_amount_yi: float = 1.5,
+    min_turnover_pct: float = 0.6,
+    min_vol_ratio_5_20: float = 0.65,
 ) -> List[Dict[str, Any]]:
     if snapshot_list_fetcher is not None:
         return snapshot_list_fetcher()
@@ -574,7 +580,9 @@ def run_market_screener(
     *,
     data_root: Optional[Path] = None,
     min_mv_yi: float = 50.0,
-    min_amount_yi: float = 0.8,
+    min_amount_yi: float = 1.5,
+    min_turnover_pct: float = 0.6,
+    min_vol_ratio_5_20: float = 0.65,
     max_candidates: int = 60,
     top_n: int = 25,
     max_per_industry_final: int = 4,
@@ -600,6 +608,7 @@ def run_market_screener(
         raw_list,
         min_mv_yi=min_mv_yi,
         min_amount_yi=min_amount_yi,
+        min_turnover_pct=min_turnover_pct,
         max_candidates=max_candidates,
     )
     if debug:
@@ -610,7 +619,7 @@ def run_market_screener(
 
     eval_fn = evaluator_fn or evaluate_stock_valuation
     passed: List[Dict[str, Any]] = []
-    stats: Dict[str, Any] = {"eval_none": 0, "st_high": 0, "low_liq": 0, "no_floor": 0, "tier_counts": {}}
+    stats: Dict[str, Any] = {"eval_none": 0, "st_high": 0, "low_liq": 0, "zombie_shrink": 0, "no_floor": 0, "tier_counts": {}}
     for idx, cand in enumerate(prefiltered):
         try:
             if evaluator_fn is None:
@@ -644,8 +653,18 @@ def run_market_screener(
             if val.get("st_risk_level") == "HIGH":
                 stats["st_high"] += 1
                 continue
-            if val.get("liquidity_tier") == "LOW":
+            avg20 = val.get("avg_amount_20d_yi")
+            turn_v = val.get("turnover_pct") if val.get("turnover_pct") is not None else cand.get("turnover_pct")
+            vr520 = val.get("vol_ratio_5_20")
+            if (
+                val.get("liquidity_tier") == "LOW"
+                or (avg20 is not None and float(avg20) < min_amount_yi)
+                or (turn_v is not None and float(turn_v) < min_turnover_pct)
+            ):
                 stats["low_liq"] += 1
+                continue
+            if vr520 is not None and float(vr520) < min_vol_ratio_5_20:
+                stats["zombie_shrink"] += 1
                 continue
             if tier == "NO_FLOOR":
                 stats["no_floor"] += 1
@@ -673,6 +692,9 @@ def run_market_screener(
                     "valuation_model": val.get("valuation_model") or cand["valuation_model"],
                     "total_mv_yi": val.get("total_mv_yi") or cand.get("total_mv_yi"),
                     "avg_amount_20d_yi": val.get("avg_amount_20d_yi") or cand.get("amount_yi"),
+                    "avg_amount_5d_yi": val.get("avg_amount_5d_yi"),
+                    "vol_ratio_5_20": vr520,
+                    "turnover_pct": turn_v,
                     "liquidity_tier": val.get("liquidity_tier") or "MEDIUM",
                     "price": val.get("price"),
                     "floor_price": val.get("floor_price"),

@@ -1065,6 +1065,8 @@ def evaluate_stock_valuation(
             pass
 
     avg_amount_20d_yi: Optional[float] = None
+    avg_amount_5d_yi: Optional[float] = None
+    vol_ratio_5_20: Optional[float] = None
     if bars:
         amt_20d: List[float] = []
         for b in bars[-20:]:
@@ -1075,6 +1077,11 @@ def evaluate_stock_valuation(
                     amt_20d.append(c_val * v_hand * 100.0 / 1e8)
         if amt_20d:
             avg_amount_20d_yi = round(sum(amt_20d) / len(amt_20d), 2)
+            amt_5d = amt_20d[-5:]
+            if amt_5d:
+                avg_amount_5d_yi = round(sum(amt_5d) / len(amt_5d), 2)
+                if avg_amount_20d_yi > 0:
+                    vol_ratio_5_20 = round(avg_amount_5d_yi / avg_amount_20d_yi, 2)
     if avg_amount_20d_yi is None and snap.get("amount_today_yi") is not None:
         avg_amount_20d_yi = round(float(snap["amount_today_yi"]), 2)
 
@@ -1170,6 +1177,10 @@ def evaluate_stock_valuation(
 
         if avg_amount_20d_yi is not None:
             res["avg_amount_20d_yi"] = avg_amount_20d_yi
+        if avg_amount_5d_yi is not None:
+            res["avg_amount_5d_yi"] = avg_amount_5d_yi
+        if vol_ratio_5_20 is not None:
+            res["vol_ratio_5_20"] = vol_ratio_5_20
         if turnover_pct is not None:
             res["turnover_pct"] = round(float(turnover_pct), 2)
         if liquidity_tier is not None:

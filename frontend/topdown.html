@@ -547,7 +547,7 @@
               <span class="item-title">${s.name} (${s.code}) <span style="font-size:12px;color:var(--muted);font-weight:400;">· ${s.industry || '-'} · ${s.valuation_model || '-'}</span></span>
               <div>${outlookBadge} <span class="badge ${oddsCls}">${oddsTxt}</span> ${rwBadge}</div>
             </div>
-            <div class="item-meta">现价 ${s.price ?? '-'} · 20日均额 ${s.avg_amount_20d_yi ?? '-'}亿 · 市值 ${s.total_mv_yi ?? '-'}亿 · PE ${s.pe_ttm ?? '-'}x · PB ${s.pb ?? '-'}x${s.dividend_yield_pct != null ? ' · 股息 ' + s.dividend_yield_pct + '%' : ''}</div>
+            <div class="item-meta">现价 ${s.price ?? '-'} · 20日均额 ${s.avg_amount_20d_yi ?? '-'}亿${s.vol_ratio_5_20 != null ? ' · 5/20日量比 ' + s.vol_ratio_5_20 + 'x' : ''}${s.turnover_pct != null ? ' · 换手 ' + s.turnover_pct + '%' : ''} · 市值 ${s.total_mv_yi ?? '-'}亿 · PE ${s.pe_ttm ?? '-'}x · PB ${s.pb ?? '-'}x${s.dividend_yield_pct != null ? ' · 股息 ' + s.dividend_yield_pct + '%' : ''}</div>
             <div class="item-meta" style="color:#94a3b8;">估值锚: 底价 ${s.floor_price ?? '-'}(${dnSign}${s.downside_pct ?? '-'}%) · 中枢 ${s.mid_price ?? '-'}(${upSign}${s.upside_pct ?? '-'}%) · ${s.anchor_note || ''}</div>
             ${(s.cheap_reason || s.outlook_summary) ? `<div class="item-meta" style="color:#cbd5e1;">${s.cheap_reason ? '便宜原因: ' + s.cheap_reason : ''}${s.cheap_reason && s.outlook_summary ? ' ｜ ' : ''}${s.outlook_summary ? '景气研判: ' + s.outlook_summary : ''}</div>` : ''}
           </div>
