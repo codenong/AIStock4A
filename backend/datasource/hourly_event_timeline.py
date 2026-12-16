@@ -24,7 +24,10 @@ from contracts.chain_contract import (
     build_chain_prompt,
     parse_and_validate_chain_output,
 )
-from datasource.global_market_fetcher import OpenAICompatibleLLMClient
+from datasource.global_market_fetcher import (
+    OpenAICompatibleLLMClient,
+    discover_ashare_candidates_via_llm,
+)
 from datasource.global_signals import GlobalTheme, GlobalTriggerEvent, search_global_news
 from datasource.notifier import notify_deltachat
 
@@ -346,11 +349,41 @@ class HourlyEventTimelineTracker:
                             f"{imp.sub_sector}({imp.direction}/{imp.primary_horizon.value})"
                             for imp in (parsed.chain_impacts or [])[:4]
                         )
-                        notified_lines.append(
-                            f"• [{spec.horizon_tier}] {spec.title}｜{gap_str}\n"
-                            f"  摘要: {parsed.event_summary}\n"
-                            f"  传导: {impacts_txt or '待映射'}"
-                        )
+                        mapped_stocks = []
+                        try:
+                            mapped_stocks = discover_ashare_candidates_via_llm(
+                                [parsed],
+                                llm_client=llm,
+                                max_sub_sectors=6,
+                            )
+                        except Exception as map_exc:
+                            print(f"[WARN] 整点观察个股映射 {spec.title} 失败: {map_exc}", file=sys.stderr)
+
+                        rec["latest_mapped_stocks"] = [
+                            {
+                                "code": c.code,
+                                "name": c.name,
+                                "sub_sectors": c.sub_sectors,
+                                "impact_direction": getattr(c, "impact_direction", "利多"),
+                                "impact_reason": getattr(c, "impact_reason", ""),
+                            }
+                            for c in mapped_stocks
+                        ]
+                        bulls = [c for c in mapped_stocks if getattr(c, "impact_direction", "利多") != "利空"]
+                        bears = [c for c in mapped_stocks if getattr(c, "impact_direction", "利多") == "利空"]
+                        bull_txt = "、".join(f"{c.name}({c.code})" for c in bulls[:6])
+                        bear_txt = "、".join(f"{c.name}({c.code})" for c in bears[:4])
+
+                        lines_block = [
+                            f"• [{spec.horizon_tier}] {spec.title}｜{gap_str}",
+                            f"  摘要: {parsed.event_summary}",
+                            f"  传导: {impacts_txt or '待映射'}",
+                        ]
+                        if bull_txt:
+                            lines_block.append(f"  多头关联: {bull_txt}")
+                        if bear_txt:
+                            lines_block.append(f"  利空/承压: {bear_txt}")
+                        notified_lines.append("\n".join(lines_block))
                 except Exception as exc:
                     print(f"[WARN] 时间线推演 {spec.title} 失败: {exc}", file=sys.stderr)
 
