@@ -587,20 +587,45 @@ def run_market_screener(
 
     eval_fn = evaluator_fn or evaluate_stock_valuation
     passed: List[Dict[str, Any]] = []
+    stats: Dict[str, Any] = {"eval_none": 0, "st_high": 0, "low_liq": 0, "no_floor": 0, "tier_counts": {}}
     for idx, cand in enumerate(prefiltered):
         try:
-            val = eval_fn(
-                cand["code"],
-                sector_or_theme=cand.get("industry") or "",
-                name=cand.get("name") or "",
-            )
+            if evaluator_fn is None:
+                cand_snap = {
+                    "code": cand["code"],
+                    "name": cand.get("name") or "",
+                    "price": cand.get("price"),
+                    "pb": cand.get("pb"),
+                    "pe_ttm": cand.get("pe_ttm"),
+                    "total_mv_yi": cand.get("total_mv_yi"),
+                    "amount_today_yi": cand.get("amount_yi"),
+                    "turnover_pct": cand.get("turnover_pct"),
+                }
+                val = eval_fn(
+                    cand["code"],
+                    sector_or_theme=cand.get("industry") or "",
+                    name=cand.get("name") or "",
+                    snapshot_fetcher=(lambda _c, _s=cand_snap: _s),
+                )
+            else:
+                val = eval_fn(
+                    cand["code"],
+                    sector_or_theme=cand.get("industry") or "",
+                    name=cand.get("name") or "",
+                )
             if not val:
+                stats["eval_none"] += 1
                 continue
+            tier = str(val.get("odds_tier") or "UNKNOWN")
+            stats["tier_counts"][tier] = stats["tier_counts"].get(tier, 0) + 1
             if val.get("st_risk_level") == "HIGH":
+                stats["st_high"] += 1
                 continue
             if val.get("liquidity_tier") == "LOW":
+                stats["low_liq"] += 1
                 continue
-            if val.get("odds_tier") == "NO_FLOOR":
+            if tier == "NO_FLOOR":
+                stats["no_floor"] += 1
                 continue
 
             warnings = val.get("risk_warnings") or []
@@ -608,10 +633,11 @@ def run_market_screener(
                 k in w for w in warnings for k in ("单季盈利环比失速", "单季盈利转亏", "近期巨额解禁", "净资产较2年内高点缩水")
             )
             odds = val.get("odds")
-            tier = val.get("odds_tier")
+            upside = float(val.get("upside_pct") or 0.0)
             qualifies = (
-                tier in ("HIGH_ODDS", "MEDIUM_ODDS", "BELOW_FLOOR_STABLE", "BOOM_PB_DISTORTED")
-                and (odds is None or float(odds) >= 1.5 or tier in ("BELOW_FLOOR_STABLE", "BOOM_PB_DISTORTED"))
+                (tier in ("HIGH_ODDS", "MEDIUM_ODDS", "BELOW_FLOOR_STABLE", "BOOM_PB_DISTORTED")
+                 and (odds is None or float(odds) >= 1.5 or tier in ("BELOW_FLOOR_STABLE", "BOOM_PB_DISTORTED")))
+                or (tier == "BELOW_FLOOR_FALLING" and upside >= 20.0)
             )
             if not qualifies:
                 continue
@@ -650,6 +676,9 @@ def run_market_screener(
                 print(f"[WARN] 精算 {cand.get('code')} 失败: {exc}", file=sys.stderr)
         if evaluator_fn is None and eval_pause_sec > 0:
             time.sleep(eval_pause_sec + random.uniform(0.05, 0.25))
+
+    if debug:
+        print(f"[DEBUG] 二层精算过滤统计: {json.dumps(stats, ensure_ascii=False)}", file=sys.stderr)
 
     # 无严重财务预警的排在前面，组内按 rank_score 降序
     passed.sort(key=lambda x: (not x["has_severe_warn"], x["rank_score"]), reverse=True)
