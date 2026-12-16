@@ -11,6 +11,7 @@ Stage 65: 全市场高性价比漏斗扫描器 (Market Value & Odds Screener)
 from __future__ import annotations
 
 import json
+import random
 import sys
 import time
 import urllib.parse
@@ -64,19 +65,126 @@ def _to_float(val: Any) -> Optional[float]:
         return None
 
 
+_EASTMONEY_HOSTS = [
+    "push2.eastmoney.com",
+    "82.push2.eastmoney.com",
+    "push2delay.eastmoney.com",
+]
+
+_USER_AGENTS = [
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36",
+]
+
+
+def _build_em_headers() -> Dict[str, str]:
+    return {
+        "User-Agent": random.choice(_USER_AGENTS),
+        "Referer": "https://quote.eastmoney.com/",
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+        "Connection": "close",
+    }
+
+
+def fetch_sina_market_snapshot_list(
+    *,
+    max_pages: int = 35,
+    page_size: int = 80,
+    timeout: float = 8.0,
+    pause_sec: float = 0.45,
+    stop_below_amount_yi: float = 0.4,
+) -> List[Dict[str, Any]]:
+    """备用数据源：新浪财经全市场行情列表（按成交额降序，防东财反爬中断）。"""
+    rows: List[Dict[str, Any]] = []
+    headers = {
+        "User-Agent": random.choice(_USER_AGENTS),
+        "Referer": "https://finance.sina.com.cn/",
+        "Connection": "close",
+    }
+    consecutive_fail = 0
+    for pn in range(1, max_pages + 1):
+        params = urllib.parse.urlencode(
+            {
+                "page": str(pn),
+                "num": str(page_size),
+                "sort": "amount",
+                "asc": "0",
+                "node": "hs_a",
+            }
+        )
+        url = f"https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData?{params}"
+        raw_items = None
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as resp:
+                    raw_items = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                break
+            except Exception as exc:
+                if attempt < 2:
+                    time.sleep(1.0 * (attempt + 1) + random.uniform(0.2, 0.6))
+                else:
+                    print(f"[WARN] 新浪全市场列表第 {pn} 页拉取失败: {exc}", file=sys.stderr)
+        if raw_items is None:
+            consecutive_fail += 1
+            if consecutive_fail >= 2:
+                break
+            continue
+        consecutive_fail = 0
+        if not raw_items:
+            break
+
+        page_max_amt = 0.0
+        for d in raw_items:
+            code = normalize_ashare_code(str(d.get("symbol") or d.get("code") or ""))
+            name = str(d.get("name") or "").strip()
+            price = _to_float(d.get("trade"))
+            amt_raw = _to_float(d.get("amount"))
+            mktcap_wan = _to_float(d.get("mktcap"))  # 新浪 mktcap 单位为万元
+            if not code or not name or not price or price <= 0:
+                continue
+            amt_yi = round(amt_raw / 1e8, 3) if amt_raw else 0.0
+            if amt_yi > page_max_amt:
+                page_max_amt = amt_yi
+            rows.append(
+                {
+                    "code": code,
+                    "name": name,
+                    "industry": "",
+                    "price": round(price, 2),
+                    "pe_ttm": _to_float(d.get("per")),
+                    "pb": _to_float(d.get("pb")),
+                    "total_mv_yi": round(mktcap_wan / 10000.0, 2) if mktcap_wan else 0.0,
+                    "amount_yi": amt_yi,
+                    "turnover_pct": _to_float(d.get("turnoverratio")) or 0.0,
+                }
+            )
+        if stop_below_amount_yi > 0 and page_max_amt < stop_below_amount_yi:
+            break
+        if len(raw_items) < page_size:
+            break
+        if pause_sec > 0:
+            time.sleep(pause_sec + random.uniform(0.1, 0.35))
+    return rows
+
+
 def fetch_ashare_market_snapshot_list(
     *,
     max_pages: int = 60,
     page_size: int = 100,
-    timeout: float = 8.0,
-    pause_sec: float = 0.10,
+    timeout: float = 10.0,
+    pause_sec: float = 0.55,
+    stop_below_amount_yi: float = 0.4,
+    max_retries_per_page: int = 3,
+    enable_sina_fallback: bool = True,
 ) -> List[Dict[str, Any]]:
-    """通过东财全市场列表接口分页拉取 A 股现价、PE、PB、总市值、成交额、换手率与所属行业。"""
+    """
+    通过东财全市场列表接口分页拉取 A 股现价、PE、PB、总市值、成交额、换手率与所属行业。
+    抗反爬增强：多域名轮询 + 随机UA + 断连指数退避重试 + 按成交额降序提前截断 + 新浪备源兜底。
+    """
     rows: List[Dict[str, Any]] = []
-    headers = {
-        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
-        "Referer": "https://quote.eastmoney.com/",
-    }
+    consecutive_fail = 0
     for pn in range(1, max_pages + 1):
         params = urllib.parse.urlencode(
             {
@@ -92,41 +200,73 @@ def fetch_ashare_market_snapshot_list(
                 "fields": "f2,f6,f8,f9,f12,f14,f20,f23,f100",
             }
         )
-        url = f"https://push2.eastmoney.com/api/qt/clist/get?{params}"
-        try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as resp:
-                raw = json.loads(resp.read().decode("utf-8"))
-            diff = (raw.get("data") or {}).get("diff") or []
-            if not diff:
+        diff = None
+        last_exc: Optional[Exception] = None
+        for attempt in range(max_retries_per_page):
+            host = _EASTMONEY_HOSTS[(pn + attempt) % len(_EASTMONEY_HOSTS)]
+            url = f"https://{host}/api/qt/clist/get?{params}"
+            try:
+                req = urllib.request.Request(url, headers=_build_em_headers())
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    raw = json.loads(resp.read().decode("utf-8"))
+                diff = (raw.get("data") or {}).get("diff") or []
+                last_exc = None
                 break
-            for d in diff:
-                code = normalize_ashare_code(str(d.get("f12") or ""))
-                name = str(d.get("f14") or "").strip()
-                price = _to_float(d.get("f2"))
-                mv_raw = _to_float(d.get("f20"))
-                amt_raw = _to_float(d.get("f6"))
-                if not code or not name or not price or price <= 0:
-                    continue
-                rows.append(
-                    {
-                        "code": code,
-                        "name": name,
-                        "industry": str(d.get("f100") or "").strip(),
-                        "price": round(price, 2),
-                        "pe_ttm": _to_float(d.get("f9")),
-                        "pb": _to_float(d.get("f23")),
-                        "total_mv_yi": round(mv_raw / 1e8, 2) if mv_raw else 0.0,
-                        "amount_yi": round(amt_raw / 1e8, 3) if amt_raw else 0.0,
-                        "turnover_pct": _to_float(d.get("f8")) or 0.0,
-                    }
-                )
-            if len(diff) < page_size:
+            except Exception as exc:
+                last_exc = exc
+                if attempt < max_retries_per_page - 1:
+                    backoff = (1.1 * (2 ** attempt)) + random.uniform(0.25, 0.85)
+                    time.sleep(backoff)
+
+        if last_exc is not None:
+            print(f"[WARN] 东财全市场列表第 {pn} 页拉取失败(已重试{max_retries_per_page}次): {last_exc}", file=sys.stderr)
+            consecutive_fail += 1
+            if consecutive_fail >= 2:
                 break
-            if pause_sec > 0:
-                time.sleep(pause_sec)
-        except Exception as exc:
-            print(f"[WARN] 东财全市场列表第 {pn} 页拉取失败: {exc}", file=sys.stderr)
+            continue
+
+        consecutive_fail = 0
+        if not diff:
             break
+
+        page_max_amt = 0.0
+        for d in diff:
+            code = normalize_ashare_code(str(d.get("f12") or ""))
+            name = str(d.get("f14") or "").strip()
+            price = _to_float(d.get("f2"))
+            mv_raw = _to_float(d.get("f20"))
+            amt_raw = _to_float(d.get("f6"))
+            if not code or not name or not price or price <= 0:
+                continue
+            amt_yi = round(amt_raw / 1e8, 3) if amt_raw else 0.0
+            if amt_yi > page_max_amt:
+                page_max_amt = amt_yi
+            rows.append(
+                {
+                    "code": code,
+                    "name": name,
+                    "industry": str(d.get("f100") or "").strip(),
+                    "price": round(price, 2),
+                    "pe_ttm": _to_float(d.get("f9")),
+                    "pb": _to_float(d.get("f23")),
+                    "total_mv_yi": round(mv_raw / 1e8, 2) if mv_raw else 0.0,
+                    "amount_yi": amt_yi,
+                    "turnover_pct": _to_float(d.get("f8")) or 0.0,
+                }
+            )
+        # 因为按 f6(成交额) 降序，当整页最大成交额已低于阈值时，后续全是不达标低流动股，提前结束减少请求
+        if stop_below_amount_yi > 0 and page_max_amt < stop_below_amount_yi:
+            break
+        if len(diff) < page_size:
+            break
+        if pause_sec > 0:
+            time.sleep(pause_sec + random.uniform(0.15, 0.55))
+
+    if len(rows) < 100 and enable_sina_fallback:
+        print(f"[WARN] 东财全市场仅拉取到 {len(rows)} 只，自动切换新浪财经全市场列表备源...", file=sys.stderr)
+        sina_rows = fetch_sina_market_snapshot_list(stop_below_amount_yi=stop_below_amount_yi)
+        if len(sina_rows) > len(rows):
+            return sina_rows
     return rows
 
 
@@ -200,6 +340,38 @@ def prefilter_market_candidates(
     return selected
 
 
+def _load_or_fetch_snapshot_list(
+    data_root: Optional[Path],
+    snapshot_list_fetcher: Optional[Callable[[], List[Dict[str, Any]]]],
+    cache_ttl_sec: int = 14400,
+    force_refresh: bool = False,
+    min_amount_yi: float = 0.8,
+) -> List[Dict[str, Any]]:
+    if snapshot_list_fetcher is not None:
+        return snapshot_list_fetcher()
+    cache_path = (Path(data_root) / "topdown" / "market_snapshot_cache.json") if data_root else None
+    if cache_path and not force_refresh and cache_path.exists():
+        try:
+            cached = json.loads(cache_path.read_text(encoding="utf-8"))
+            ts = float(cached.get("cached_ts") or 0.0)
+            items = cached.get("items") or []
+            if items and (time.time() - ts) < cache_ttl_sec:
+                return items
+        except Exception:
+            pass
+    items = fetch_ashare_market_snapshot_list(stop_below_amount_yi=max(0.2, min_amount_yi * 0.5))
+    if cache_path and len(items) >= 100:
+        try:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            cache_path.write_text(
+                json.dumps({"cached_ts": time.time(), "count": len(items), "items": items}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+    return items
+
+
 def run_market_screener(
     *,
     data_root: Optional[Path] = None,
@@ -209,6 +381,8 @@ def run_market_screener(
     top_n: int = 25,
     top_llm: int = 15,
     use_llm: bool = True,
+    force_refresh: bool = False,
+    eval_pause_sec: float = 0.35,
     snapshot_list_fetcher: Optional[Callable[[], List[Dict[str, Any]]]] = None,
     evaluator_fn: Optional[Callable[..., Optional[Dict[str, Any]]]] = None,
     llm_client: Optional[OpenAICompatibleLLMClient] = None,
@@ -217,7 +391,12 @@ def run_market_screener(
 ) -> Dict[str, Any]:
     """执行三层全市场性价比扫描并落盘至 data/topdown/market_screener.json。"""
     t0 = time.monotonic()
-    raw_list = snapshot_list_fetcher() if snapshot_list_fetcher else fetch_ashare_market_snapshot_list()
+    raw_list = _load_or_fetch_snapshot_list(
+        data_root=data_root,
+        snapshot_list_fetcher=snapshot_list_fetcher,
+        force_refresh=force_refresh,
+        min_amount_yi=min_amount_yi,
+    )
     prefiltered = prefilter_market_candidates(
         raw_list,
         min_mv_yi=min_mv_yi,
@@ -293,6 +472,8 @@ def run_market_screener(
         except Exception as exc:
             if debug:
                 print(f"[WARN] 精算 {cand.get('code')} 失败: {exc}", file=sys.stderr)
+        if evaluator_fn is None and eval_pause_sec > 0:
+            time.sleep(eval_pause_sec + random.uniform(0.05, 0.25))
 
     # 无严重财务预警的排在前面，组内按 rank_score 降序
     passed.sort(key=lambda x: (not x["has_severe_warn"], x["rank_score"]), reverse=True)
