@@ -154,6 +154,13 @@
 
       <div class="panel">
         <h2>
+          <span>📉 受影响最大利空 / 规避警示标的</span>
+          <span id="negCount" class="badge badge-red">0</span>
+        </h2>
+        <div id="negList"><div class="empty">暂无识别到的核心利空受损标的</div></div>
+      </div>
+      <div class="panel">
+        <h2>
           <span>当前持仓（含持仓保护不剔除）</span>
           <span id="posCount" class="badge badge-blue">0</span>
         </h2>
@@ -470,6 +477,18 @@
       document.getElementById("focusList").innerHTML = focus.length
         ? focus.map(i => renderCard(i, false)).join("")
         : '<div class="empty">暂无等待事件触发的重点标的（请先运行一次盘后管道并生成 chain_analyses.json）</div>';
+
+      const negs = data.negative_impacts || [];
+      document.getElementById("negCount").textContent = negs.length;
+      document.getElementById("negList").innerHTML = negs.length ? negs.map(n => `
+        <div class="item-card open">
+          <div class="item-head">
+            <span class="item-title">${n.name} (${n.code})</span>
+            <div><span class="badge badge-red">利空受损</span> <span class="badge badge-amber">${(n.sub_sectors||[]).join(' / ')}</span></div>
+          </div>
+          <div class="item-meta">主业关联度: ${Math.round((n.theme_revenue_ratio||0.5)*100)}%${n.impact_reason ? ' · 受损逻辑: ' + n.impact_reason : ''}</div>
+        </div>
+      `).join("") : '<div class="empty">暂无识别到的核心利空受损标的</div>';
 
       const heldProt = pool.held_protected || [];
       const positions = data.positions || [];

@@ -199,8 +199,15 @@ def run_from_disk(
                     encoding="utf-8",
                 )
         if candidates:
+            bull_candidates = [c for c in candidates if getattr(c, "impact_direction", "利多") != "利空"]
+            bear_candidates = [c for c in candidates if getattr(c, "impact_direction", "利多") == "利空"]
+            if not dry_run:
+                (topdown_dir / "negative_impacts.json").write_text(
+                    json.dumps([asdict(c) for c in bear_candidates], ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
             universe, enriched_klines = verify_and_enrich_dynamic_candidates(
-                candidates,
+                bull_candidates,
                 klines_raw,
                 fetch_missing=auto_fetch_global,
                 debug=debug,

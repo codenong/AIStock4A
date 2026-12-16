@@ -51,6 +51,8 @@ class SectorMemberMeta:
     theme_revenue_ratio: float = 0.50     # 若未接财报库，可默认给板块核心成分股 0.50
     overseas_revenue_ratio: float = 0.0
     is_st: bool = False
+    impact_direction: str = "利多"        # 利多 | 利空 | 分化
+    impact_reason: str = ""
 
 
 @dataclass

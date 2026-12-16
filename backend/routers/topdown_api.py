@@ -69,6 +69,7 @@ def get_overview_payload(data_root: Optional[Path] = None) -> Dict[str, Any]:
     polymarket_plans = _read_json(td_dir / "polymarket_plans.json", [])
     cyclical_status = _read_json(td_dir / "cyclical_status.json", [])
     event_timeline = _read_json(td_dir / "event_timeline.json", {"updated_at": "", "events": {}})
+    negative_impacts = _read_json(td_dir / "negative_impacts.json", [])
 
     # 计算当前全局市场闸门状态
     valuations_map = load_valuations_map(td_dir / "valuations.json")
@@ -80,6 +81,10 @@ def get_overview_payload(data_root: Optional[Path] = None) -> Dict[str, Any]:
     if valuations_map:
         enrich_pool_with_valuations(auto_pool, valuations_map)
         enrich_cyclical_with_valuations(resolved_cyc, valuations_map)
+        for neg in negative_impacts:
+            ncode = str(neg.get("code") or "")
+            if ncode in valuations_map:
+                neg["valuation"] = valuations_map[ncode]
 
     breadth = load_breadth_from_sentiment(
         root / "raw" / "sentiment.json",
@@ -107,6 +112,7 @@ def get_overview_payload(data_root: Optional[Path] = None) -> Dict[str, Any]:
             "cyclical_status": resolved_cyc,
             "polymarket_plans": polymarket_plans,
             "event_timeline": event_timeline,
+            "negative_impacts": negative_impacts,
             "strategic_whitelist": whitelist,
             "pending_plans": pending_plans,
             "positions": positions,

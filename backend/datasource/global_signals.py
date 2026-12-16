@@ -208,11 +208,49 @@ class SignalAnomalyDetector:
             suggested_queries=list(asset.search_keywords),
         )
 
-    def scan_all(self, provider: MarketQuoteProvider) -> List[GlobalTriggerEvent]:
+    def evaluate_early_signal(self, asset: BenchmarkAsset, bars: List[DailyBar]) -> Optional[GlobalTriggerEvent]:
+        """检测尚未扣动扳机前的早期温和异动（如涨跌 >= 0.4x 阈值 或 量比 >= 1.25x），作为消息驱动的辅助印证。"""
+        if len(bars) < 6:
+            return None
+        latest, prev = bars[-1], bars[-2]
+        if prev.close <= 0:
+            return None
+        daily_ret_pct = (latest.close - prev.close) / prev.close * 100.0
+        history = bars[:-1][-20:]
+        hist_vols = [b.volume for b in history if b.volume > 0]
+        avg_vol = mean(hist_vols) if hist_vols else 0.0
+        vol_ratio = (latest.volume / avg_vol) if (avg_vol > 0 and latest.volume > 0) else 1.0
+        early_ret_thr = max(0.8, asset.return_threshold_pct * 0.4)
+        reasons: List[str] = []
+        if abs(daily_ret_pct) >= early_ret_thr:
+            reasons.append(f"早期温和波动 {daily_ret_pct:+.2f}%")
+        if vol_ratio >= 1.25:
+            reasons.append(f"温和放量 {vol_ratio:.2f}x")
+        if not reasons:
+            return None
+        strength = round(min(abs(daily_ret_pct) / max(asset.return_threshold_pct, 0.5) * 35.0 + max(0.0, vol_ratio - 1.0) * 15.0, 60.0), 1)
+        return GlobalTriggerEvent(
+            symbol=asset.symbol,
+            name=asset.name,
+            theme=asset.theme,
+            date=latest.date,
+            close=latest.close,
+            daily_return_pct=round(daily_ret_pct, 2),
+            range_vs_atr=1.0,
+            vol_ratio=round(vol_ratio, 2),
+            direction="UP" if daily_ret_pct >= 0 else "DOWN",
+            trigger_reasons=reasons,
+            strength_score=strength,
+            suggested_queries=list(asset.search_keywords),
+        )
+
+    def scan_all(self, provider: MarketQuoteProvider, include_early: bool = False) -> List[GlobalTriggerEvent]:
         events: List[GlobalTriggerEvent] = []
         for asset in self.benchmarks:
             bars = provider.fetch_recent_bars(asset.symbol)
             evt = self.evaluate_asset(asset, bars)
+            if evt is None and include_early:
+                evt = self.evaluate_early_signal(asset, bars)
             if evt is not None:
                 events.append(evt)
         events.sort(key=lambda e: e.strength_score, reverse=True)
@@ -310,4 +348,32 @@ def fetch_trigger_news(trigger: GlobalTriggerEvent, max_queries: int = 2) -> Lis
     snippets: List[str] = []
     for q in trigger.suggested_queries[:max_queries]:
         snippets.extend(search_global_news(q, theme=trigger.theme))
+    return snippets
+
+
+THEME_PROACTIVE_QUERIES: Dict[GlobalTheme, List[str]] = {
+    GlobalTheme.GEOPOLITICS: [
+        "Iran Israel Russia Ukraine tariff sanctions Fed rate geopolitical escalation",
+    ],
+    GlobalTheme.ENERGY_OIL: [
+        "OPEC crude oil LNG Hormuz tanker freight supply disruption",
+    ],
+    GlobalTheme.AI_RACE: [
+        "AI semiconductor chip export control Nvidia OpenAI robotics world model",
+    ],
+    GlobalTheme.POWER_GRID: [
+        "AI data center power grid transformer nuclear electricity shortage",
+    ],
+    GlobalTheme.BIOPHARMA_GENE: [
+        "FDA breakthrough approval gene editing biopharma clinical trial",
+    ],
+}
+
+
+def fetch_proactive_macro_news(theme: GlobalTheme, max_results: int = 5) -> List[str]:
+    """主动按全球主线抓取权威新闻，不依赖标的暴涨暴跌后再滞后检索。"""
+    queries = THEME_PROACTIVE_QUERIES.get(theme) or []
+    snippets: List[str] = []
+    for q in queries:
+        snippets.extend(search_global_news(q, theme=theme, max_results=max_results))
     return snippets

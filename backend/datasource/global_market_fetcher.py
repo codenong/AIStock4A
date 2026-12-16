@@ -43,6 +43,7 @@ from datasource.global_signals import (
     GlobalTheme,
     GlobalTriggerEvent,
     SignalAnomalyDetector,
+    fetch_proactive_macro_news,
     fetch_trigger_news,
 )
 from engines.auto_universe import SectorMemberMeta
@@ -52,7 +53,7 @@ from engines.auto_universe import SectorMemberMeta
 DEFAULT_SEED_MEMBERS: List[SectorMemberMeta] = []
 
 ASHARE_MAPPER_SYSTEM_PROMPT = """你是严谨的A股产业链投研专家。
-根据输入的【利多/分化】产业链细分环节列表，为每个细分环节挑选 2~3 只最具代表性、主业纯度高的A股上市公司。
+根据输入的产业链细分环节列表（包含利多、分化与利空/受损环节），为每个细分环节挑选 2~3 只受该预期影响最大、主业纯度最高的A股上市公司（明确标出利多或利空方向）。
 必须严格输出 JSON 对象，格式如下：
 {
   "candidates": [
@@ -60,9 +61,10 @@ ASHARE_MAPPER_SYSTEM_PROMPT = """你是严谨的A股产业链投研专家。
       "code": "6位数字代码或带sh/sz/bj前缀，如 600028",
       "name": "股票简称",
       "sub_sector": "必须与输入的 sub_sector 完全一致",
+      "impact_direction": "利多 或 利空 或 分化",
       "theme_revenue_ratio": 0.65,
       "overseas_revenue_ratio": 0.20,
-      "reason": "一句简短的主业映射逻辑"
+      "reason": "一句简短的主业映射及受益/受损逻辑"
     }
   ]
 }
@@ -621,21 +623,24 @@ def run_global_source_pipeline(
     date: str,
     quote_provider: Optional[object] = None,
     llm_client: Optional[OpenAICompatibleLLMClient] = None,
-    max_events: int = 3,
+    max_events: int = 5,
     debug: bool = False,
 ) -> tuple[List[GlobalTriggerEvent], List[ChainAnalysisOutput]]:
     """
-    自动执行 Stage 1 全链路：
-    拉取海外风向标 -> 检测异动 -> 调 Tavily 权威源 -> 调 LLM 推演产业链 -> 校验输出。
+    Stage 59 升级：消息预期分析为主驱动 + 市场早期微动/异动为辅。
+    1. 主动抓取五大全球主线权威新闻（不坐等行情暴动才查消息）；
+    2. 同步扫描市场早期温和异动/强异动作为交叉印证；
+    3. 调 LLM 做预期差定性与产业链多空穿透推演。
     """
     provider = quote_provider or MultiSourceQuoteProvider(debug=debug)
     llm = llm_client or OpenAICompatibleLLMClient()
 
     detector = SignalAnomalyDetector()
-    events = detector.scan_all(provider)
+    news_driven_primary = os.getenv("NEWS_DRIVEN_PRIMARY", "1").strip().lower() not in ("0", "false", "no")
+    events = detector.scan_all(provider, include_early=news_driven_primary)
 
     if debug:
-        print(f"[DEBUG] 海外风向标扫描完成，命中异动事件 {len(events)} 个", file=sys.stderr)
+        print(f"[DEBUG] 海外风向标扫描完成(含早期微动={news_driven_primary})，命中 {len(events)} 个", file=sys.stderr)
 
     analyses: List[ChainAnalysisOutput] = []
     if not llm.available:
@@ -643,14 +648,57 @@ def run_global_source_pipeline(
             print("[DEBUG] 未配置 LLM_API_KEY，跳过 AI 产业链推演", file=sys.stderr)
         return events, analyses
 
-    for evt in events[:max_events]:
+    mkt_by_theme: Dict[GlobalTheme, GlobalTriggerEvent] = {}
+    for e in events:
+        if e.theme not in mkt_by_theme:
+            mkt_by_theme[e.theme] = e
+
+    ordered_themes: List[GlobalTheme] = list(mkt_by_theme.keys())
+    if news_driven_primary:
+        for th in GlobalTheme:
+            if th not in ordered_themes:
+                ordered_themes.append(th)
+
+    for th in ordered_themes[:max_events]:
+        mkt_evt = mkt_by_theme.get(th)
         snippets: List[str] = []
+        if news_driven_primary:
+            try:
+                snippets.extend(fetch_proactive_macro_news(th, max_results=5))
+            except Exception as exc:
+                print(f"[WARN] 主动新闻检索 {th.value} 失败: {exc}", file=sys.stderr)
+        if mkt_evt is not None:
+            try:
+                snippets.extend(fetch_trigger_news(mkt_evt, max_queries=1))
+            except Exception as exc:
+                print(f"[WARN] Tavily 检索 {mkt_evt.symbol} 失败: {exc}", file=sys.stderr)
+
+        dedup_snippets: List[str] = []
+        seen_sn = set()
+        for sn in snippets:
+            if sn not in seen_sn:
+                dedup_snippets.append(sn)
+                seen_sn.add(sn)
+
+        if mkt_evt is None and not dedup_snippets:
+            continue
+
+        evt = mkt_evt or GlobalTriggerEvent(
+            symbol=f"NEWS:{th.value}",
+            name=f"全球消息主线({th.value})",
+            theme=th,
+            date=date,
+            close=0.0,
+            daily_return_pct=0.0,
+            range_vs_atr=1.0,
+            vol_ratio=1.0,
+            direction="UP",
+            trigger_reasons=["消息预期主驱动（尚未出现剧烈行情波动）"],
+            strength_score=50.0,
+            suggested_queries=[],
+        )
         try:
-            snippets = fetch_trigger_news(evt, max_queries=2)
-        except Exception as exc:
-            print(f"[WARN] Tavily 检索 {evt.symbol} 失败（降级为纯异动推演）: {exc}", file=sys.stderr)
-        try:
-            prompt = build_chain_prompt(evt, snippets)
+            prompt = build_chain_prompt(evt, dedup_snippets)
             if hasattr(llm, "chat_and_validate"):
                 parsed = llm.chat_and_validate(
                     CHAIN_SYSTEM_PROMPT,
@@ -662,13 +710,17 @@ def run_global_source_pipeline(
             else:
                 raw_json = llm.chat_json(CHAIN_SYSTEM_PROMPT, prompt)
                 parsed = parse_and_validate_chain_output(raw_json)
-            parsed.trigger_detail = (
-                f"{evt.name}({evt.symbol}) | 涨跌 {evt.daily_return_pct:+.2f}% "
-                f"| 波幅 {evt.range_vs_atr:.2f}x ATR | 量比 {evt.vol_ratio:.2f}x"
-                + (f" | {'；'.join(evt.trigger_reasons)}" if evt.trigger_reasons else "")
-            )
+            if mkt_evt is None:
+                parsed.source_type = "news_driven"
+                parsed.trigger_detail = f"消息主驱动({th.value}) · 抓取 {len(dedup_snippets)} 条权威新闻（市场尚未剧烈波动）"
+            else:
+                parsed.trigger_detail = (
+                    f"{evt.name}({evt.symbol}) | 涨跌 {evt.daily_return_pct:+.2f}% "
+                    f"| 波幅 {evt.range_vs_atr:.2f}x ATR | 量比 {evt.vol_ratio:.2f}x"
+                    + (f" | {'；'.join(evt.trigger_reasons)}" if evt.trigger_reasons else "")
+                )
             parsed_sources = []
-            for sn in snippets[:8]:
+            for sn in dedup_snippets[:8]:
                 s_str = str(sn).strip()
                 url = ""
                 rest = s_str
@@ -763,19 +815,20 @@ def normalize_ashare_code(raw_code: str) -> Optional[str]:
 def discover_ashare_candidates_via_llm(
     chain_analyses: List[ChainAnalysisOutput],
     llm_client: Optional[OpenAICompatibleLLMClient] = None,
-    max_sub_sectors: int = 8,
+    max_sub_sectors: int = 12,
 ) -> List[SectorMemberMeta]:
-    """根据 AI 产业链推演出的利多/分化环节，由 LLM 动态映射 A 股核心标的。"""
+    """根据 AI 产业链推演出的利多/分化/利空环节，由 LLM 动态映射受影响最大的 A 股核心多空标的。"""
     llm = llm_client or OpenAICompatibleLLMClient()
     if not llm.available or not chain_analyses:
         return []
 
     target_impacts = []
-    seen_subs = set()
+    seen_keys = set()
     for a in chain_analyses:
         for imp in a.chain_impacts:
-            if imp.direction in ("利多", "分化") and imp.sub_sector not in seen_subs:
-                seen_subs.add(imp.sub_sector)
+            key = (imp.sub_sector, imp.direction)
+            if imp.direction in ("利多", "分化", "利空") and key not in seen_keys:
+                seen_keys.add(key)
                 target_impacts.append(
                     {
                         "theme": a.theme.value,
@@ -815,6 +868,10 @@ def discover_ashare_candidates_via_llm(
             continue
         theme_ratio = max(0.0, min(1.0, float(row.get("theme_revenue_ratio") or 0.5)))
         overseas_ratio = max(0.0, min(1.0, float(row.get("overseas_revenue_ratio") or 0.0)))
+        imp_dir = str(row.get("impact_direction") or "利多").strip()
+        if imp_dir not in ("利多", "利空", "分化"):
+            imp_dir = "利多"
+        imp_reason = str(row.get("reason") or "").strip()
         if norm_code in by_code:
             if sub not in by_code[norm_code].sub_sectors:
                 by_code[norm_code].sub_sectors.append(sub)
@@ -826,6 +883,8 @@ def discover_ashare_candidates_via_llm(
                 theme_revenue_ratio=theme_ratio,
                 overseas_revenue_ratio=overseas_ratio,
                 is_st=("ST" in name.upper()),
+                impact_direction=imp_dir,
+                impact_reason=imp_reason,
             )
     return list(by_code.values())
 
