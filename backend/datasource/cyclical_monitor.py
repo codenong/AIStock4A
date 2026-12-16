@@ -58,7 +58,7 @@ CYCLICAL_SYSTEM_PROMPT = """你是专注于强周期行业产能周期的A股买
   ]
 }"""
 
-CYCLICAL_STOCKS_PROMPT = """你是A股强周期行业买方研究员。请为以下【已处于供给出清/温和去化且需求未过剩】的强周期行业，各映射 4~5 只流动性良好的A股核心标的（严禁ST股，代码必须为6位A股代码），结构上需兼顾：1~2只行业大龙头 + 1~2只估值相对便宜/高弹性的二线标的 + 复合赛道内各细分品种代表（如铜/铝、稀土/锂/钨/锑、猪/禽等）。
+CYCLICAL_STOCKS_PROMPT = """你是A股强周期行业买方研究员。请为以下强周期行业（包括已出清及尚未出清但可能存在超跌高赔率错杀标的的行业），各映射 4~5 只流动性良好的A股核心标的（严禁ST股，代码必须为6位A股代码），结构上需兼顾：1~2只行业大龙头 + 1~2只估值相对便宜/高弹性的二线标的 + 复合赛道内各细分品种代表（如铜/铝、稀土/锂/钨/锑、猪/禽等）。
 只输出合法 JSON 对象：
 {
   "sectors": [
@@ -118,7 +118,7 @@ def discover_cyclical_watch_stocks(
         return {}
 
     user_prompt = (
-        f"【符合供给出清条件的强周期行业】{', '.join(favorable_sectors)}\n"
+        f"【待映射核心标的的强周期行业】{', '.join(favorable_sectors)}\n"
         "请为上述每个行业给出 4~5 只兼顾龙头与低估二线/细分品种的A股观察标的。"
     )
     try:
@@ -324,12 +324,14 @@ def run_cyclical_sector_monitor(
             row = item.model_dump(mode="json")
             row["updated_at"] = now_iso
             row["source"] = "专项周期监控"
+            row["is_favorable_cycle"] = is_favorable_cyclical(row)
             row["watch_stocks"] = []
             res.append(row)
 
-        favorable_sectors = [r["sub_sector"] for r in res if is_favorable_cyclical(r)]
+        favorable_sectors = [r["sub_sector"] for r in res if r["is_favorable_cycle"]]
+        all_sectors = [r["sub_sector"] for r in res if r.get("sub_sector")]
         stocks_map = discover_cyclical_watch_stocks(
-            favorable_sectors,
+            all_sectors,
             llm_client=llm,
             fetch_kline=fetch_kline,
         )
@@ -347,15 +349,14 @@ def run_cyclical_sector_monitor(
         vmap_local = load_valuations_map(Path(valuations_path)) if valuations_path else {}
 
         for r in res:
-            if is_favorable_cyclical(r):
-                sec_name = r["sub_sector"]
-                r["watch_stocks"] = merge_cyclical_watch_stocks(
-                    sector=sec_name,
-                    new_stocks=stocks_map.get(sec_name, []),
-                    prev_stocks=prev_by_sector.get(sec_name, []),
-                    valuations_map=vmap_local,
-                    fetch_kline=fetch_kline,
-                )
+            sec_name = r["sub_sector"]
+            r["watch_stocks"] = merge_cyclical_watch_stocks(
+                sector=sec_name,
+                new_stocks=stocks_map.get(sec_name, []),
+                prev_stocks=prev_by_sector.get(sec_name, []),
+                valuations_map=vmap_local,
+                fetch_kline=fetch_kline,
+            )
 
         if debug:
             print(

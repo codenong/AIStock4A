@@ -402,7 +402,7 @@
                 }).join("")
               : '<span style="color:var(--muted);font-size:12px;">暂不观察（周期未出清或需求过剩）</span>';
             return `<tr>
-              <td><strong>${cy.sub_sector}</strong></td>
+              <td><strong>${cy.sub_sector}</strong>${cy.is_favorable_cycle === false ? '<div style="margin-top:4px;"><span class="badge badge-amber" style="font-size:10px;">⚠️ 未出清(仅看错杀高赔率)</span></div>' : ''}</td>
               <td><span class="badge ${supCls}">${cy.supply_cycle_stage}</span></td>
               <td><span class="badge ${demCls}">${cy.demand_saturation}</span></td>
               <td>${stockHtml}</td>
