@@ -604,7 +604,7 @@ def run_market_screener(
     max_candidates: Optional[int] = None,
     top_n: int = 25,
     max_per_industry_final: int = 4,
-    top_llm: int = 10,
+    top_llm: int = 25,
     use_llm: bool = True,
     force_refresh: bool = False,
     eval_pause_sec: float = 1.2,

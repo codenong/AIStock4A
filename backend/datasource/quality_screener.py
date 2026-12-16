@@ -154,6 +154,23 @@ def _compute_yoy_profit_growth_pct(reports: List[Dict[str, Any]]) -> Optional[fl
     return None
 
 
+
+
+def _annualize_roe_pct(roe_pct: Optional[float], report_date: str) -> Optional[float]:
+    """将累计季度 ROE 年化（Q1 *4, H1 *2, Q3 *4/3, 年报 *1）。"""
+    if roe_pct is None:
+        return None
+    r = float(roe_pct)
+    rd = str(report_date or "")
+    if rd.endswith("-03-31"):
+        return round(r * 4.0, 2)
+    if rd.endswith("-06-30"):
+        return round(r * 2.0, 2)
+    if rd.endswith("-09-30"):
+        return round(r * (4.0 / 3.0), 2)
+    return round(r, 2)
+
+
 def compute_screener_intersection(data_root: Optional[Path]) -> Dict[str, Any]:
     """
     交叉好公司池（quality_screener.json）与性价比池（market_screener.json），
@@ -186,6 +203,11 @@ def compute_screener_intersection(data_root: Optional[Path]) -> Dict[str, Any]:
         if not code:
             continue
         v = v_map.get(code)
+        # 第三层 AI 复核淘汰：剔除“伪增长”及“边际恶化”标的，确保交集高纯度
+        if q.get("quality_tier") == "伪增长":
+            continue
+        if v and v.get("outlook") == "边际恶化":
+            continue
         odds = q.get("odds") if q.get("odds") is not None else (v.get("odds") if v else None)
         tier = q.get("odds_tier") or (v.get("odds_tier") if v else None)
         value_qualified = bool(v) or (
@@ -251,12 +273,13 @@ def run_quality_screener(
     min_turnover_pct: float = 0.6,
     min_vol_ratio_5_20: float = 0.65,
     min_roe_pct: float = 12.0,
+    min_actual_roe_pct: float = 10.0,
     min_yoy_growth_pct: float = 10.0,
     max_debt_ratio: float = 60.0,
     max_candidates: Optional[int] = None,
     top_n: int = 25,
     max_per_industry_final: int = 4,
-    top_llm: int = 10,
+    top_llm: int = 25,
     use_llm: bool = True,
     force_refresh: bool = False,
     eval_pause_sec: float = 1.0,
@@ -301,14 +324,15 @@ def run_quality_screener(
             if debt_ratio is not None and float(debt_ratio) >= max_debt_ratio:
                 stats["high_debt"] += 1
                 continue
-            if yoy_pct is not None and yoy_pct < min_yoy_growth_pct:
+            # 必须明确算出利润同比 >= min_yoy_growth_pct，缺失同期数据的不再放行
+            if yoy_pct is None or yoy_pct < min_yoy_growth_pct:
                 stats["low_growth"] += 1
                 continue
-            if yoy_pct is None and reports:
-                np0 = reports[0].get("net_profit")
-                if np0 is not None and float(np0) <= 0:
-                    stats["low_growth"] += 1
-                    continue
+            # 校验财报真实加权 ROE（按季度年化），拦截如整体 ROE 仅 5% 的虚高标的
+            actual_roe = _annualize_roe_pct(reports[0].get("roe_pct"), reports[0].get("report_date", "")) if reports else None
+            if actual_roe is not None and actual_roe < min_actual_roe_pct:
+                stats["low_roe"] = stats.get("low_roe", 0) + 1
+                continue
 
             if evaluator_fn is None:
                 cand_snap = {
@@ -383,6 +407,7 @@ def run_quality_screener(
                     "pe_ttm": val.get("pe_ttm"),
                     "pb": val.get("pb"),
                     "implied_roe_pct": roe_v,
+                    "actual_roe_pct": actual_roe,
                     "yoy_profit_growth_pct": yoy_pct,
                     "debt_ratio": debt_ratio,
                     "quality_score": q_score,

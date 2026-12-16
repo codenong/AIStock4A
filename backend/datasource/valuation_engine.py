@@ -713,7 +713,7 @@ def fetch_baostock_financial_reports(code: str, page_size: int = 8) -> List[Dict
                         if len(row) < 9 or not row[2]:
                             continue
                         sdate = str(row[2])[:10]
-                        entry = by_date.setdefault(sdate, {"report_date": sdate, "revenue": None, "net_profit": None, "deduct_net_profit": None, "bps": None, "debt_ratio": None})
+                        entry = by_date.setdefault(sdate, {"report_date": sdate, "revenue": None, "net_profit": None, "deduct_net_profit": None, "bps": None, "debt_ratio": None, "roe_pct": None})
                         try:
                             if row[8]:
                                 entry["revenue"] = float(row[8])
@@ -722,6 +722,12 @@ def fetch_baostock_financial_reports(code: str, page_size: int = 8) -> List[Dict
                         try:
                             if row[6]:
                                 entry["net_profit"] = float(row[6])
+                        except Exception:
+                            pass
+                        try:
+                            if row[3]:
+                                rval = float(row[3])
+                                entry["roe_pct"] = round(rval * 100.0 if abs(rval) <= 1.5 else rval, 2)
                         except Exception:
                             pass
 
@@ -733,7 +739,7 @@ def fetch_baostock_financial_reports(code: str, page_size: int = 8) -> List[Dict
                             if len(row) < 8 or not row[2]:
                                 continue
                             sdate = str(row[2])[:10]
-                            entry = by_date.setdefault(sdate, {"report_date": sdate, "revenue": None, "net_profit": None, "deduct_net_profit": None, "bps": None, "debt_ratio": None})
+                            entry = by_date.setdefault(sdate, {"report_date": sdate, "revenue": None, "net_profit": None, "deduct_net_profit": None, "bps": None, "debt_ratio": None, "roe_pct": None})
                             try:
                                 if row[7]:
                                     # Baostock liabilityToAsset 为小数(如 0.65 -> 65.0%)
