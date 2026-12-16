@@ -53,7 +53,7 @@ from engines.auto_universe import SectorMemberMeta
 DEFAULT_SEED_MEMBERS: List[SectorMemberMeta] = []
 
 ASHARE_MAPPER_SYSTEM_PROMPT = """你是严谨的A股产业链投研专家。
-根据输入的产业链细分环节列表（包含利多、分化与利空/受损环节），为每个细分环节挑选 2~3 只受该预期影响最大、主业纯度最高的A股上市公司（明确标出利多或利空方向）。
+根据输入的产业链细分环节列表（包含利多、分化与利空/受损环节），为每个细分环节挑选 3~5 只受该预期影响最大、主业纯度最高的A股上市公司（明确标出利多或利空方向）。
 必须严格输出 JSON 对象，格式如下：
 {
   "candidates": [
@@ -812,10 +812,24 @@ def normalize_ashare_code(raw_code: str) -> Optional[str]:
     return None
 
 
+def get_mapper_max_sub_sectors(default: int = 32) -> int:
+    """读取环境变量 MAPPER_MAX_SUB_SECTORS（默认 32，设为 0 表示不限制环节数量）。"""
+    raw = os.getenv("MAPPER_MAX_SUB_SECTORS", "").strip()
+    if not raw:
+        return default
+    try:
+        val = int(raw)
+        if val <= 0:
+            return 0
+        return min(100, val)
+    except Exception:
+        return default
+
+
 def discover_ashare_candidates_via_llm(
     chain_analyses: List[ChainAnalysisOutput],
     llm_client: Optional[OpenAICompatibleLLMClient] = None,
-    max_sub_sectors: int = 16,
+    max_sub_sectors: Optional[int] = None,
 ) -> List[SectorMemberMeta]:
     """根据 AI 产业链推演出的高预期差（过滤掉利好出尽/已知消化）利多/分化/利空环节，由 LLM 动态映射受影响最大的 A 股核心多空标的。"""
     llm = llm_client or OpenAICompatibleLLMClient()
@@ -851,7 +865,9 @@ def discover_ashare_candidates_via_llm(
     if not target_impacts:
         return []
 
-    user_prompt = json.dumps({"sub_sectors": target_impacts[:max_sub_sectors]}, ensure_ascii=False, indent=2)
+    limit = max_sub_sectors if max_sub_sectors is not None else get_mapper_max_sub_sectors()
+    selected_impacts = target_impacts if limit <= 0 else target_impacts[:limit]
+    user_prompt = json.dumps({"sub_sectors": selected_impacts}, ensure_ascii=False, indent=2)
     try:
         if hasattr(llm, "chat_and_validate"):
             parsed = llm.chat_and_validate(
