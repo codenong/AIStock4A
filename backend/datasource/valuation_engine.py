@@ -147,6 +147,71 @@ def fetch_eastmoney_valuation_snapshot(code: str, timeout: float = 6.0) -> Optio
         return None
 
 
+
+def fetch_tencent_valuation_snapshot(code: str, timeout: float = 6.0) -> Optional[Dict[str, Any]]:
+    """优先使用腾讯 qt.gtimg.cn 获取单只 A 股实时价格、PB、PE(TTM)、成交额与总市值（低反爬风险）。"""
+    norm = normalize_ashare_code(code)
+    if not norm:
+        return None
+    url = f"https://qt.gtimg.cn/q={norm}"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
+            "Referer": "https://gu.qq.com/",
+            "Connection": "close",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("gbk", errors="ignore")
+        if '="' not in raw:
+            return None
+        body = raw.split('="', 1)[1].rstrip('";\r\n ').strip()
+        parts = body.split("~")
+        if len(parts) < 47:
+            return None
+
+        def _f(idx: int) -> Optional[float]:
+            val = parts[idx] if idx < len(parts) else ""
+            if not val or val == "-":
+                return None
+            try:
+                return float(val)
+            except Exception:
+                return None
+
+        price = _f(3)
+        if not price or price <= 0:
+            return None
+        amt_wan = _f(37)
+        turnover_pct = _f(38)
+        pe_ttm = _f(39)
+        total_mv_yi = _f(45)
+        pb = _f(46)
+        return {
+            "code": norm,
+            "name": str(parts[1] or "").strip(),
+            "price": round(price, 2),
+            "pe_ttm": round(pe_ttm, 2) if pe_ttm is not None else None,
+            "pb": round(pb, 2) if pb is not None else None,
+            "dividend_yield_pct": None,
+            "total_mv_yi": round(total_mv_yi, 2) if total_mv_yi is not None else None,
+            "amount_today_yi": round(amt_wan / 10000.0, 3) if amt_wan is not None else None,
+            "turnover_pct": round(turnover_pct, 2) if turnover_pct is not None else None,
+        }
+    except Exception:
+        return None
+
+
+def fetch_valuation_snapshot(code: str, timeout: float = 6.0) -> Optional[Dict[str, Any]]:
+    """统一估值快照入口：优先腾讯 qt.gtimg.cn，失败后兜底东财。"""
+    snap = fetch_tencent_valuation_snapshot(code, timeout=timeout)
+    if snap and snap.get("price"):
+        return snap
+    return fetch_eastmoney_valuation_snapshot(code, timeout=timeout)
+
+
 def compute_institutional_odds(
     *,
     code: str,
@@ -600,6 +665,147 @@ def fetch_eastmoney_dividend_history(code: str, years: int = 3, timeout: float =
 
 
 
+
+_BS_LOCK = threading.Lock()
+_BS_LOGGED_IN = False
+
+
+def _to_baostock_code(code: str) -> Optional[str]:
+    norm = normalize_ashare_code(code)
+    if not norm or len(norm) != 8:
+        return None
+    return f"{norm[:2]}.{norm[2:]}"
+
+
+def _ensure_baostock_login():
+    global _BS_LOGGED_IN
+    import baostock as bs  # type: ignore
+    if not _BS_LOGGED_IN:
+        lg = bs.login()
+        if getattr(lg, "error_code", "1") != "0":
+            return None
+        _BS_LOGGED_IN = True
+    return bs
+
+
+def fetch_baostock_financial_reports(code: str, page_size: int = 8) -> List[Dict[str, Any]]:
+    """优先使用 Baostock 获取近 N 期季度利润与资产负债数据（无 HTTP 反爬）。"""
+    global _BS_LOGGED_IN
+    bs_code = _to_baostock_code(code)
+    if not bs_code:
+        return []
+    now_year = datetime.now(timezone.utc).year
+    years = [now_year, now_year - 1, now_year - 2]
+    with _BS_LOCK:
+        try:
+            bs = _ensure_baostock_login()
+            if bs is None:
+                return []
+            by_date: Dict[str, Dict[str, Any]] = {}
+            for yr in years:
+                for q in (4, 3, 2, 1):
+                    rs_p = bs.query_profit_data(code=bs_code, year=yr, quarter=q)
+                    if getattr(rs_p, "error_code", "") != "0":
+                        continue
+                    while rs_p.next():
+                        row = rs_p.get_row_data()
+                        # [code, pubDate, statDate, roeAvg, npMargin, gpMargin, netProfit, epsTTM, MBRevenue, totalShare, liqaShare]
+                        if len(row) < 9 or not row[2]:
+                            continue
+                        sdate = str(row[2])[:10]
+                        entry = by_date.setdefault(sdate, {"report_date": sdate, "revenue": None, "net_profit": None, "deduct_net_profit": None, "bps": None, "debt_ratio": None})
+                        try:
+                            if row[8]:
+                                entry["revenue"] = float(row[8])
+                        except Exception:
+                            pass
+                        try:
+                            if row[6]:
+                                entry["net_profit"] = float(row[6])
+                        except Exception:
+                            pass
+
+                    rs_b = bs.query_balance_data(code=bs_code, year=yr, quarter=q)
+                    if getattr(rs_b, "error_code", "") == "0":
+                        while rs_b.next():
+                            row = rs_b.get_row_data()
+                            # [code, pubDate, statDate, currentRatio, quickRatio, cashRatio, YOYLiability, liabilityToAsset, assetToEquity]
+                            if len(row) < 8 or not row[2]:
+                                continue
+                            sdate = str(row[2])[:10]
+                            entry = by_date.setdefault(sdate, {"report_date": sdate, "revenue": None, "net_profit": None, "deduct_net_profit": None, "bps": None, "debt_ratio": None})
+                            try:
+                                if row[7]:
+                                    # Baostock liabilityToAsset 为小数(如 0.65 -> 65.0%)
+                                    val = float(row[7])
+                                    entry["debt_ratio"] = round(val * 100.0 if val <= 1.5 else val, 2)
+                            except Exception:
+                                pass
+            if not by_date:
+                return []
+            out = sorted(by_date.values(), key=lambda x: x["report_date"], reverse=True)
+            return out[:page_size]
+        except Exception:
+            _BS_LOGGED_IN = False
+            return []
+
+
+def fetch_financial_reports(code: str, page_size: int = 8) -> List[Dict[str, Any]]:
+    """统一财报入口：优先 Baostock，缺失或未安装时兜底东财。"""
+    reps = fetch_baostock_financial_reports(code, page_size=page_size)
+    if reps:
+        return reps
+    return fetch_eastmoney_financial_reports(code, page_size=page_size)
+
+
+def fetch_baostock_dividend_history(code: str, years: int = 3) -> Optional[float]:
+    """优先使用 Baostock 获取近 N 年年均税前每股分红。"""
+    global _BS_LOGGED_IN
+    bs_code = _to_baostock_code(code)
+    if not bs_code:
+        return None
+    now_year = datetime.now(timezone.utc).year
+    with _BS_LOCK:
+        try:
+            bs = _ensure_baostock_login()
+            if bs is None:
+                return None
+            by_year: Dict[str, float] = {}
+            for yr in range(now_year, now_year - years - 2, -1):
+                rs = bs.query_dividend_data(code=bs_code, year=str(yr), yearType="report")
+                if getattr(rs, "error_code", "") != "0":
+                    continue
+                fields = list(getattr(rs, "fields", []) or [])
+                idx_div = fields.index("dividCashPsBeforeTax") if "dividCashPsBeforeTax" in fields else -1
+                if idx_div < 0:
+                    continue
+                while rs.next():
+                    row = rs.get_row_data()
+                    if len(row) <= idx_div or not row[idx_div]:
+                        continue
+                    try:
+                        cash = float(row[idx_div])
+                        if cash > 0:
+                            by_year[str(yr)] = by_year.get(str(yr), 0.0) + cash
+                    except Exception:
+                        pass
+            if not by_year:
+                return None
+            recent = sorted(by_year.keys(), reverse=True)[:years]
+            return round(sum(by_year[y] for y in recent) / len(recent), 4)
+        except Exception:
+            _BS_LOGGED_IN = False
+            return None
+
+
+def fetch_dividend_history(code: str, years: int = 3) -> Optional[float]:
+    """统一分红入口：优先 Baostock，失败时兜底东财。"""
+    div = fetch_baostock_dividend_history(code, years=years)
+    if div is not None:
+        return div
+    return fetch_eastmoney_dividend_history(code, years=years)
+
+
 def fetch_eastmoney_upcoming_unlocks(
     code: str,
     *,
@@ -764,7 +970,7 @@ def check_pre_st_risk(
         high_hit = True
         reasons.append(f"净资产为负(PB={pb})")
 
-    ff = financial_fetcher or fetch_eastmoney_financial_reports
+    ff = financial_fetcher or fetch_financial_reports
     reports = ff(norm) or []
     if reports:
         latest = reports[0]
@@ -843,7 +1049,7 @@ def evaluate_stock_valuation(
     if not norm:
         return None
 
-    snap_fn = snapshot_fetcher or fetch_eastmoney_valuation_snapshot
+    snap_fn = snapshot_fetcher or fetch_valuation_snapshot
     snap = snap_fn(norm) or {}
 
     bars: List[Any] = []
@@ -892,7 +1098,7 @@ def evaluate_stock_valuation(
 
     avg_3y_dps = None
     if infer_valuation_model(sector_or_theme) == "dividend":
-        df = dividend_fetcher or fetch_eastmoney_dividend_history
+        df = dividend_fetcher or fetch_dividend_history
         avg_3y_dps = df(norm)
 
     res = compute_institutional_odds(
