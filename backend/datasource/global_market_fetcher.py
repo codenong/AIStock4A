@@ -815,28 +815,39 @@ def normalize_ashare_code(raw_code: str) -> Optional[str]:
 def discover_ashare_candidates_via_llm(
     chain_analyses: List[ChainAnalysisOutput],
     llm_client: Optional[OpenAICompatibleLLMClient] = None,
-    max_sub_sectors: int = 12,
+    max_sub_sectors: int = 16,
 ) -> List[SectorMemberMeta]:
-    """根据 AI 产业链推演出的利多/分化/利空环节，由 LLM 动态映射受影响最大的 A 股核心多空标的。"""
+    """根据 AI 产业链推演出的高预期差（过滤掉利好出尽/已知消化）利多/分化/利空环节，由 LLM 动态映射受影响最大的 A 股核心多空标的。"""
     llm = llm_client or OpenAICompatibleLLMClient()
     if not llm.available or not chain_analyses:
         return []
 
+    # 优先选高预期差事件（跳过"利好出尽/已知消化"，避免占用配额挤掉新变量事件）
+    high_gap_analyses = [
+        a for a in chain_analyses
+        if getattr(a.expectation_gap, "value", str(a.expectation_gap)) != "利好出尽/已知消化"
+    ]
+    active_analyses = high_gap_analyses or chain_analyses
+
     target_impacts = []
     seen_keys = set()
-    for a in chain_analyses:
-        for imp in a.chain_impacts:
-            key = (imp.sub_sector, imp.direction)
-            if imp.direction in ("利多", "分化", "利空") and key not in seen_keys:
-                seen_keys.add(key)
-                target_impacts.append(
-                    {
-                        "theme": a.theme.value,
-                        "sub_sector": imp.sub_sector,
-                        "direction": imp.direction,
-                        "mechanism": imp.mechanism,
-                    }
-                )
+    # 先收集卡脖子环节，再收集普通环节
+    for want_bn in (True, False):
+        for a in active_analyses:
+            for imp in a.chain_impacts:
+                if bool(getattr(imp, "is_bottleneck", False)) != want_bn:
+                    continue
+                key = (imp.sub_sector, imp.direction)
+                if imp.direction in ("利多", "分化", "利空") and key not in seen_keys:
+                    seen_keys.add(key)
+                    target_impacts.append(
+                        {
+                            "theme": a.theme.value,
+                            "sub_sector": imp.sub_sector,
+                            "direction": imp.direction,
+                            "mechanism": imp.mechanism,
+                        }
+                    )
     if not target_impacts:
         return []
 

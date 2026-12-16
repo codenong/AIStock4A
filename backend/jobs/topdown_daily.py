@@ -436,6 +436,20 @@ def run_from_disk(
             )
             sections.append(f"🎯 重点关注池新增({len(new_focus)}): {focus_txt}")
 
+        prev_all_codes = {e.code for e in prev_entries}
+        wl_all = [
+            e
+            for tier_list in (pool_snap.watchlist_by_horizon or {}).values()
+            for e in (tier_list or [])
+            if e.code not in prev_all_codes
+        ]
+        if wl_all:
+            wl_txt = "、".join(
+                f"{e.name}({e.code}/{e.sub_sector}/{e.weinstein_stage_label or ('阶段' + str(e.weinstein_stage))})"
+                for e in wl_all[:6]
+            )
+            sections.append(f"📋 常规观察池新增({len(wl_all)}): {wl_txt}")
+
         if pm_inflections.get("escalated"):
             esc_txt = "、".join(
                 f"{x['title']}({x['prob']*100:.1f}%)" for x in pm_inflections["escalated"]
