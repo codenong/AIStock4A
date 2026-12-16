@@ -121,6 +121,49 @@ def get_overview_payload(data_root: Optional[Path] = None) -> Dict[str, Any]:
     }
 
 
+def remove_pool_item(code: str, pool_type: str = "all", data_root: Optional[Path] = None) -> Dict[str, Any]:
+    root = data_root or _resolve_data_root()
+    td_dir = root / "topdown"
+    target = (code or "").strip().lower()
+    removed = False
+
+    if pool_type in ("focus", "all"):
+        ap_path = td_dir / "auto_pool.json"
+        ap = _read_json(ap_path, {})
+        if isinstance(ap, dict) and ap:
+            for key in ("focus_waiting",):
+                before = len(ap.get(key) or [])
+                ap[key] = [x for x in (ap.get(key) or []) if str(x.get("code") or "").lower() != target]
+                if len(ap[key]) < before:
+                    removed = True
+            by_h = ap.get("watchlist_by_horizon") or {}
+            for tier, items in by_h.items():
+                before = len(items or [])
+                by_h[tier] = [x for x in (items or []) if str(x.get("code") or "").lower() != target]
+                if len(by_h[tier]) < before:
+                    removed = True
+            ap_path.write_text(json.dumps(ap, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    if pool_type in ("negative", "all"):
+        neg_path = td_dir / "negative_impacts.json"
+        negs = _read_json(neg_path, [])
+        if isinstance(negs, list):
+            new_negs = [x for x in negs if str(x.get("code") or "").lower() != target]
+            if len(new_negs) < len(negs):
+                removed = True
+                neg_path.write_text(json.dumps(new_negs, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    return {"ok": True, "removed": removed, "code": code, "pool_type": pool_type}
+
+
+@router.post("/pool/remove")
+def api_remove_pool_item(
+    code: str = Query(...),
+    pool_type: str = Query(default="all"),
+) -> Dict[str, Any]:
+    return remove_pool_item(code=code, pool_type=pool_type)
+
+
 @router.get("/overview")
 def topdown_overview() -> Dict[str, Any]:
     return get_overview_payload()

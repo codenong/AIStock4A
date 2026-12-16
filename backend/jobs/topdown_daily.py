@@ -52,6 +52,37 @@ DEFAULT_DATA_ROOT = BACKEND_ROOT / "data"
 
 
 
+def _merge_negative_impacts(
+    prev_items: List[Dict[str, Any]],
+    new_bears: List[SectorMemberMeta],
+    run_date: str,
+    ttl_days: int = 5,
+) -> List[Dict[str, Any]]:
+    """保留近期利空/受损警示标的(默认5天冷却)，避免每次运行直接清空。"""
+    merged: Dict[str, Dict[str, Any]] = {}
+    for c in new_bears:
+        d = asdict(c)
+        d["updated_at"] = run_date
+        d["last_hit_date"] = run_date
+        d["missed_days"] = 0
+        merged[c.code] = d
+
+    for prev in prev_items or []:
+        code = str(prev.get("code") or "")
+        if not code or code in merged:
+            continue
+        prev_upd = str(prev.get("updated_at") or "")
+        missed = int(prev.get("missed_days") or 0)
+        new_missed = missed if prev_upd == run_date else (missed + 1)
+        if new_missed < ttl_days:
+            item = dict(prev)
+            item["updated_at"] = run_date
+            item["missed_days"] = new_missed
+            merged[code] = item
+
+    return sorted(merged.values(), key=lambda x: (int(x.get("missed_days") or 0), -float(x.get("theme_revenue_ratio") or 0)))
+
+
 def _merge_timeline_analyses(
     base_analyses: List[ChainAnalysisOutput],
     timeline_path: Path,
@@ -202,8 +233,16 @@ def run_from_disk(
             bull_candidates = [c for c in candidates if getattr(c, "impact_direction", "利多") != "利空"]
             bear_candidates = [c for c in candidates if getattr(c, "impact_direction", "利多") == "利空"]
             if not dry_run:
-                (topdown_dir / "negative_impacts.json").write_text(
-                    json.dumps([asdict(c) for c in bear_candidates], ensure_ascii=False, indent=2),
+                neg_path = topdown_dir / "negative_impacts.json"
+                prev_negs: List[Dict[str, Any]] = []
+                if neg_path.exists():
+                    try:
+                        prev_negs = json.loads(neg_path.read_text(encoding="utf-8"))
+                    except Exception:
+                        prev_negs = []
+                merged_negs = _merge_negative_impacts(prev_negs, bear_candidates, run_date)
+                neg_path.write_text(
+                    json.dumps(merged_negs, ensure_ascii=False, indent=2),
                     encoding="utf-8",
                 )
             universe, enriched_klines = verify_and_enrich_dynamic_candidates(

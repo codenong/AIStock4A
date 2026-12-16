@@ -249,7 +249,7 @@
           <div class="item-summary" style="cursor:pointer;" onclick="this.parentElement.classList.toggle('open')">
             <div class="item-head">
               <span class="item-title">${item.name} (${item.code})</span>
-              <div>${valBadge} ${bn} ${prot} <span class="badge badge-blue">${item.weinstein_stage_label || ('阶段'+item.weinstein_stage)}</span></div>
+              <div>${valBadge} ${bn} ${prot} <span class="badge badge-blue">${item.weinstein_stage_label || ('阶段'+item.weinstein_stage)}</span><button class="btn-secondary" style="padding:1px 6px;font-size:11px;margin-left:6px;" onclick="event.stopPropagation();removePoolItem('${item.code}','focus')" title="手动移除">✕</button></div>
             </div>
             <div class="item-meta">主线: ${item.theme} · 环节: ${item.sub_sector} · 周期: ${item.horizon_tier} · ${item.current_info}</div>
             ${valLine}
@@ -484,7 +484,7 @@
         <div class="item-card open">
           <div class="item-head">
             <span class="item-title">${n.name} (${n.code})</span>
-            <div><span class="badge badge-red">利空受损</span> <span class="badge badge-amber">${(n.sub_sectors||[]).join(' / ')}</span></div>
+            <div>${n.missed_days ? `<span class="badge badge-blue">留存 ${n.missed_days}/5天</span> ` : ''}<span class="badge badge-red">利空受损</span> <span class="badge badge-amber">${(n.sub_sectors||[]).join(' / ')}</span><button class="btn-secondary" style="padding:1px 6px;font-size:11px;margin-left:6px;" onclick="removePoolItem('${n.code}','negative')" title="手动移除">✕</button></div>
           </div>
           <div class="item-meta">主业关联度: ${Math.round((n.theme_revenue_ratio||0.5)*100)}%${n.impact_reason ? ' · 受损逻辑: ' + n.impact_reason : ''}</div>
         </div>
@@ -591,6 +591,15 @@
         }
         _scheduleNext5MinRefresh();
       });
+    }
+
+    async function removePoolItem(code, poolType) {
+      try {
+        const res = await fetch(`/api/topdown/pool/remove?code=${encodeURIComponent(code)}&pool_type=${encodeURIComponent(poolType)}`, { method: "POST" });
+        if (res.ok) await loadOverview();
+      } catch (e) {
+        console.error("移除失败:", e);
+      }
     }
 
     async function loadOverview() {

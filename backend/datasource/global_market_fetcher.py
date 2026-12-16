@@ -867,25 +867,36 @@ def discover_ashare_candidates_via_llm(
 
     limit = max_sub_sectors if max_sub_sectors is not None else get_mapper_max_sub_sectors()
     selected_impacts = target_impacts if limit <= 0 else target_impacts[:limit]
-    user_prompt = json.dumps({"sub_sectors": selected_impacts}, ensure_ascii=False, indent=2)
-    try:
-        if hasattr(llm, "chat_and_validate"):
-            parsed = llm.chat_and_validate(
-                ASHARE_MAPPER_SYSTEM_PROMPT,
-                user_prompt,
-                json.loads,
-                max_retries=1,
-                tag="mapping:ashare_candidates",
-            )
-        else:
-            raw_json = llm.chat_json(ASHARE_MAPPER_SYSTEM_PROMPT, user_prompt)
-            parsed = json.loads(raw_json)
-    except Exception as exc:
-        print(f"[WARN] LLM 动态映射 A 股标的失败: {exc}", file=sys.stderr)
-        return []
+    bull_impacts = [x for x in selected_impacts if x.get("direction") in ("利多", "分化")]
+    bear_impacts = [x for x in selected_impacts if x.get("direction") == "利空"]
+
+    all_rows: List[dict] = []
+    for side_tag, side_impacts in (("bull", bull_impacts), ("bear", bear_impacts)):
+        if not side_impacts:
+            continue
+        user_prompt = json.dumps({"sub_sectors": side_impacts}, ensure_ascii=False, indent=2)
+        try:
+            if hasattr(llm, "chat_and_validate"):
+                parsed = llm.chat_and_validate(
+                    ASHARE_MAPPER_SYSTEM_PROMPT,
+                    user_prompt,
+                    json.loads,
+                    max_retries=1,
+                    tag=f"mapping:ashare_candidates_{side_tag}",
+                )
+            else:
+                raw_json = llm.chat_json(ASHARE_MAPPER_SYSTEM_PROMPT, user_prompt)
+                parsed = json.loads(raw_json)
+            for r in parsed.get("candidates") or []:
+                if isinstance(r, dict):
+                    if side_tag == "bear" and not r.get("impact_direction"):
+                        r["impact_direction"] = "利空"
+                    all_rows.append(r)
+        except Exception as exc:
+            print(f"[WARN] LLM 动态映射 A 股({side_tag})标的失败: {exc}", file=sys.stderr)
 
     by_code: Dict[str, SectorMemberMeta] = {}
-    for row in parsed.get("candidates") or []:
+    for row in all_rows:
         if not isinstance(row, dict):
             continue
         norm_code = normalize_ashare_code(str(row.get("code") or ""))

@@ -290,14 +290,14 @@ class AutoPoolManager:
             is_falsified = False
             if theme_analysis is not None:
                 gap_val = getattr(theme_analysis.expectation_gap, "value", str(theme_analysis.expectation_gap))
-                if gap_val in ("证伪", "逻辑证伪", "利好出尽", "利好出尽/已知消化"):
+                if gap_val in ("证伪", "逻辑证伪"):
                     is_falsified = True
                 for imp in (theme_analysis.chain_impacts or []):
                     if imp.sub_sector == prev.sub_sector and imp.direction == "利空":
                         is_falsified = True
                         break
 
-            if is_falsified or (snap is not None and stage == 4):
+            if is_falsified:
                 snapshot.auto_removed_codes.append(old_code)
                 continue
 
