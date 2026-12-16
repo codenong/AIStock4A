@@ -424,12 +424,26 @@ def fetch_ashare_market_snapshot_list(
     return rows
 
 
+_EXCLUDED_FIN_INDUSTRY_KEYWORDS = ("银行", "金融", "保险", "证券", "信托")
+_EXCLUDED_FIN_NAME_KEYWORDS = ("银行", "农商行", "证券", "人寿", "太保", "新华保险", "中国人保", "中国平安", "中国太平")
+
+
+def _is_excluded_financial(name: str, industry: str) -> bool:
+    ind = str(industry or "").strip()
+    nm = str(name or "").strip()
+    if any(k in ind for k in _EXCLUDED_FIN_INDUSTRY_KEYWORDS):
+        return True
+    if any(k in nm for k in _EXCLUDED_FIN_NAME_KEYWORDS):
+        return True
+    return False
+
+
 def prefilter_market_candidates(
     rows: List[Dict[str, Any]],
     *,
     min_mv_yi: float = 50.0,
     min_amount_yi: float = 0.8,
-    max_per_industry: int = 8,
+    max_per_industry: int = 4,
     max_candidates: int = 60,
 ) -> List[Dict[str, Any]]:
     """
@@ -441,11 +455,13 @@ def prefilter_market_candidates(
         name = str(r.get("name") or "")
         if "ST" in name.upper() or "退" in name:
             continue
+        ind = str(r.get("industry") or "")
+        if _is_excluded_financial(name, ind):
+            continue
         mv = float(r.get("total_mv_yi") or 0.0)
         amt = float(r.get("amount_yi") or 0.0)
         if mv < min_mv_yi or amt < min_amount_yi:
             continue
-        ind = str(r.get("industry") or "")
         model = infer_valuation_model(ind)
         pb = _to_float(r.get("pb"))
         pe = _to_float(r.get("pe_ttm"))
@@ -487,10 +503,16 @@ def prefilter_market_candidates(
         else:
             overflow.append(item)
 
+    # 溢出补位时严格遵守单行业不超过 max_per_industry(默认4只)
     for item in overflow:
         if len(selected) >= max_candidates:
             break
+        ind_key = item.get("industry") or ""
+        if ind_key and by_ind_count.get(ind_key, 0) >= max_per_industry:
+            continue
         selected.append(item)
+        if ind_key:
+            by_ind_count[ind_key] = by_ind_count.get(ind_key, 0) + 1
     return selected
 
 
@@ -555,6 +577,7 @@ def run_market_screener(
     min_amount_yi: float = 0.8,
     max_candidates: int = 60,
     top_n: int = 25,
+    max_per_industry_final: int = 4,
     top_llm: int = 10,
     use_llm: bool = True,
     force_refresh: bool = False,
@@ -682,7 +705,25 @@ def run_market_screener(
 
     # 无严重财务预警的排在前面，组内按 rank_score 降序
     passed.sort(key=lambda x: (not x["has_severe_warn"], x["rank_score"]), reverse=True)
-    top_items = passed[:top_n]
+    # 终选按行业限额（默认每行业最多 4 只），避免单一板块霸榜
+    top_items: List[Dict[str, Any]] = []
+    final_ind_counts: Dict[str, int] = {}
+    final_overflow: List[Dict[str, Any]] = []
+    for it in passed:
+        ind_k = str(it.get("industry") or "").strip()
+        if ind_k and ind_k != "其他" and max_per_industry_final > 0:
+            if final_ind_counts.get(ind_k, 0) >= max_per_industry_final:
+                final_overflow.append(it)
+                continue
+            final_ind_counts[ind_k] = final_ind_counts.get(ind_k, 0) + 1
+        top_items.append(it)
+        if len(top_items) >= top_n:
+            break
+    if len(top_items) < top_n:
+        for it in final_overflow:
+            if len(top_items) >= top_n:
+                break
+            top_items.append(it)
 
     # 第三层：对 Top N 洁净标的做“未来是否在变好” AI 验证
     llm = llm_client or OpenAICompatibleLLMClient()
