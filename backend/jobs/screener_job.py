@@ -1,0 +1,54 @@
+"""
+Stage 65: 全市场高性价比扫描独立定时/手动任务 (backend/jobs/screener_job.py)
+用法: python -m jobs.screener_job --debug
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from pathlib import Path
+
+from datasource.env_loader import load_dotenv_safe
+from datasource.market_screener import run_market_screener
+
+BACKEND_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _resolve_data_root() -> Path:
+    env_dir = os.getenv("ASTOCK_DATA_DIR", "").strip()
+    return Path(env_dir) if env_dir else (BACKEND_ROOT / "data")
+
+
+def main() -> int:
+    load_dotenv_safe()
+    parser = argparse.ArgumentParser(description="Run 3-layer A-share market value & odds screener")
+    parser.add_argument("--data-root", default=None)
+    parser.add_argument("--min-mv", type=float, default=50.0, help="Min total market cap in 亿元")
+    parser.add_argument("--min-amount", type=float, default=0.8, help="Min daily turnover in 亿元")
+    parser.add_argument("--max-candidates", type=int, default=180)
+    parser.add_argument("--top-n", type=int, default=25)
+    parser.add_argument("--no-llm", action="store_true")
+    parser.add_argument("--debug", action="store_true")
+    args = parser.parse_args()
+
+    root = Path(args.data_root) if args.data_root else _resolve_data_root()
+    res = run_market_screener(
+        data_root=root,
+        min_mv_yi=args.min_mv,
+        min_amount_yi=args.min_amount,
+        max_candidates=args.max_candidates,
+        top_n=args.top_n,
+        use_llm=not args.no_llm,
+        debug=args.debug,
+    )
+    print(
+        f"[screener] 扫描 {res['scanned_total']} 只 -> 初筛 {res['prefiltered_count']} 只 -> "
+        f"合格 {res['qualified_count']} 只 -> 输出 Top {len(res['items'])} 只 (耗时 {res['elapsed_sec']}s)"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

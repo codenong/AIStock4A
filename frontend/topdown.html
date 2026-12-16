@@ -102,6 +102,7 @@
         <a href="/static/index.html" class="btn" style="text-decoration:none;">返回主看板</a>
         <button class="btn" onclick="triggerHourlyWatch()">巡检观察事件</button>
         <button class="btn" onclick="triggerValuationRun()" title="更新大资金底价与赔率估值">💎 更新估值</button>
+        <button class="btn" onclick="triggerScreenerRun()" title="全市场三层漏斗扫描高性价比标的">🔍 全市场性价比扫雷</button>
         <button class="btn" onclick="triggerRun(1)">干跑预览</button>
         <button class="btn btn-primary" onclick="triggerRun(0)">强制运行一次</button>
         <button id="refreshBtn" class="btn" onclick="manualRefresh()" title="强制开启整点5分钟自动刷新，点击立即刷新">🔄 立即刷新 (最后刷新: <span id="lastRefreshMsg">--:--:--</span>)</button>
@@ -179,6 +180,14 @@
         <button class="tab" data-tier="long" onclick="switchTier('long')">长期背景 (long)</button>
       </div>
       <div id="tierList"></div>
+    </div>
+
+    <div class="panel">
+      <h2>
+        <span>🔍 全市场性价比扫雷（定量估值初筛 + 精算赔率排雷 + AI景气边际验证）<span id="screenerMeta" style="font-size:12px;color:var(--muted);font-weight:400;margin-left:8px;"></span></span>
+        <span id="screenerCount" class="badge badge-green">0</span>
+      </h2>
+      <div id="screenerList"></div>
     </div>
 
     <div class="grid-2">
@@ -512,6 +521,39 @@
       document.getElementById("wlCount").textContent = totalWl;
       renderTierList();
 
+      const sc = data.market_screener || {};
+      const scItems = sc.items || [];
+      document.getElementById("screenerCount").textContent = scItems.length;
+      document.getElementById("screenerMeta").textContent = sc.updated_at
+        ? `扫描 ${sc.scanned_total || 0} → 初筛 ${sc.prefiltered_count || 0} → 达标 ${sc.qualified_count || 0} · 耗时 ${sc.elapsed_sec || '-'}s · ${sc.updated_at}`
+        : '';
+      document.getElementById("screenerList").innerHTML = scItems.length ? scItems.map(s => {
+        const outlookBadge = s.outlook === '边际变好'
+          ? '<span class="badge badge-green">📈 边际变好</span>'
+          : (s.outlook === '边际恶化'
+            ? '<span class="badge badge-red">📉 边际恶化</span>'
+            : (s.outlook ? `<span class="badge badge-blue">${s.outlook}</span>` : ''));
+        const oddsCls = (s.odds_tier === 'HIGH_ODDS' || s.odds_tier === 'BELOW_FLOOR_STABLE')
+          ? 'badge-green'
+          : 'badge-amber';
+        const oddsTxt = s.odds != null ? `赔率 ${s.odds}:1` : (s.odds_label || s.odds_tier || '');
+        const rw = (s.risk_warnings || []);
+        const rwBadge = rw.length ? `<span class="badge badge-amber" title="${rw.join('；')}">⚠️ ${rw.join('；')}</span>` : '';
+        const upSign = (s.upside_pct != null && s.upside_pct >= 0) ? '+' : '';
+        const dnSign = (s.downside_pct != null && s.downside_pct >= 0) ? '+' : '';
+        return `
+          <div class="item-card open">
+            <div class="item-head">
+              <span class="item-title">${s.name} (${s.code}) <span style="font-size:12px;color:var(--muted);font-weight:400;">· ${s.industry || '-'} · ${s.valuation_model || '-'}</span></span>
+              <div>${outlookBadge} <span class="badge ${oddsCls}">${oddsTxt}</span> ${rwBadge}</div>
+            </div>
+            <div class="item-meta">现价 ${s.price ?? '-'} · 20日均额 ${s.avg_amount_20d_yi ?? '-'}亿 · 市值 ${s.total_mv_yi ?? '-'}亿 · PE ${s.pe_ttm ?? '-'}x · PB ${s.pb ?? '-'}x${s.dividend_yield_pct != null ? ' · 股息 ' + s.dividend_yield_pct + '%' : ''}</div>
+            <div class="item-meta" style="color:#94a3b8;">估值锚: 底价 ${s.floor_price ?? '-'}(${dnSign}${s.downside_pct ?? '-'}%) · 中枢 ${s.mid_price ?? '-'}(${upSign}${s.upside_pct ?? '-'}%) · ${s.anchor_note || ''}</div>
+            ${(s.cheap_reason || s.outlook_summary) ? `<div class="item-meta" style="color:#cbd5e1;">${s.cheap_reason ? '便宜原因: ' + s.cheap_reason : ''}${s.cheap_reason && s.outlook_summary ? ' ｜ ' : ''}${s.outlook_summary ? '景气研判: ' + s.outlook_summary : ''}</div>` : ''}
+          </div>
+        `;
+      }).join("") : '<div class="empty">暂无全市场扫描结果（可点击右上角“🔍 全市场性价比扫雷”或定时运行 python -m jobs.screener_job）</div>';
+
       const plans = data.pending_plans || [];
       document.getElementById("planCount").textContent = plans.length;
       document.getElementById("planList").innerHTML = plans.length ? plans.map(p => `
@@ -587,7 +629,21 @@
       _scheduleNext5MinRefresh();
       document.addEventListener("visibilitychange", () => {
         if (!document.hidden && Date.now() - _lastRefreshAt >= AUTO_REFRESH_MS) {
-          loadOverview();
+          async function triggerScreenerRun() {
+      const msg = document.getElementById("statusMsg");
+      msg.textContent = "正在执行全市场三层性价比扫雷...";
+      try {
+        const res = await fetch("/api/topdown/screener/run", { method: "POST" });
+        const json = await res.json();
+        const d = json.data || {};
+        msg.textContent = `扫雷完成 (扫描 ${d.scanned_total || 0} → 达标 ${d.qualified_count || 0} · 展示 ${(d.items || []).length} 只)`;
+        await loadOverview();
+      } catch (e) {
+        msg.textContent = "全市场扫雷失败: " + e.message;
+      }
+    }
+
+    loadOverview();
         }
         _scheduleNext5MinRefresh();
       });

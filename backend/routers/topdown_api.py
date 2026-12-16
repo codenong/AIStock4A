@@ -19,6 +19,7 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, Query
 
 from datasource.local_data_adapter import load_breadth_from_sentiment
+from datasource.market_screener import run_market_screener
 from datasource.valuation_engine import (
     enrich_cyclical_with_valuations,
     enrich_pool_with_valuations,
@@ -70,6 +71,7 @@ def get_overview_payload(data_root: Optional[Path] = None) -> Dict[str, Any]:
     cyclical_status = _read_json(td_dir / "cyclical_status.json", [])
     event_timeline = _read_json(td_dir / "event_timeline.json", {"updated_at": "", "events": {}})
     negative_impacts = _read_json(td_dir / "negative_impacts.json", [])
+    market_screener = _read_json(td_dir / "market_screener.json", {"updated_at": "", "items": []})
 
     # 计算当前全局市场闸门状态
     valuations_map = load_valuations_map(td_dir / "valuations.json")
@@ -113,6 +115,7 @@ def get_overview_payload(data_root: Optional[Path] = None) -> Dict[str, Any]:
             "polymarket_plans": polymarket_plans,
             "event_timeline": event_timeline,
             "negative_impacts": negative_impacts,
+            "market_screener": market_screener,
             "strategic_whitelist": whitelist,
             "pending_plans": pending_plans,
             "positions": positions,
@@ -273,3 +276,18 @@ def topdown_valuation_run(
         offline=bool(offline),
     )
     return {"ok": True, "data": {"date": res.get("date"), "count": res.get("count"), "updated_at": res.get("updated_at")}}
+
+
+@router.post("/screener/run")
+def topdown_screener_run(
+    max_candidates: int = Query(default=180),
+    top_n: int = Query(default=25),
+    use_llm: int = Query(default=1),
+) -> Dict[str, Any]:
+    res = run_market_screener(
+        data_root=_resolve_data_root(),
+        max_candidates=max_candidates,
+        top_n=top_n,
+        use_llm=bool(use_llm),
+    )
+    return {"ok": True, "data": res}
