@@ -280,7 +280,7 @@ def topdown_valuation_run(
 
 @router.post("/screener/run")
 def topdown_screener_run(
-    max_candidates: int = Query(default=180),
+    max_candidates: int = Query(default=60),
     top_n: int = Query(default=25),
     use_llm: int = Query(default=1),
 ) -> Dict[str, Any]:

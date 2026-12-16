@@ -88,6 +88,160 @@ def _build_em_headers() -> Dict[str, str]:
     }
 
 
+
+def fetch_universe_via_baostock(
+    data_root: Optional[Path] = None,
+    *,
+    cache_ttl_sec: int = 7 * 86400,
+) -> List[Dict[str, str]]:
+    """
+    通过 Baostock 仅用 1 次查询获取全市场 A 股代码与行业分类（无反爬），
+    并本地缓存 7 天（data/topdown/universe_cache.json），避免重复请求。
+    """
+    cache_path = (Path(data_root) / "topdown" / "universe_cache.json") if data_root else None
+    if cache_path and cache_path.exists():
+        try:
+            cached = json.loads(cache_path.read_text(encoding="utf-8"))
+            ts = float(cached.get("cached_ts") or 0.0)
+            items = cached.get("items") or []
+            if items and (time.time() - ts) < cache_ttl_sec:
+                return items
+        except Exception:
+            pass
+
+    try:
+        import baostock as bs  # type: ignore
+    except Exception:
+        return []
+
+    items: List[Dict[str, str]] = []
+    lg = None
+    try:
+        lg = bs.login()
+        if getattr(lg, "error_code", "1") != "0":
+            return []
+        rs = bs.query_stock_industry()
+        while rs.error_code == "0" and rs.next():
+            row = rs.get_row_data()
+            # row: [updateDate, code(sh.600000), code_name, industry, industryClassification]
+            if len(row) < 4:
+                continue
+            raw_code = str(row[1] or "").replace(".", "").lower()
+            code = normalize_ashare_code(raw_code)
+            if not code or not code.startswith(("sh60", "sh68", "sz00", "sz30")):
+                continue
+            items.append(
+                {
+                    "code": code,
+                    "name": str(row[2] or "").strip(),
+                    "industry": str(row[3] or "").strip(),
+                }
+            )
+    except Exception as exc:
+        print(f"[WARN] Baostock 行业基础表拉取失败: {exc}", file=sys.stderr)
+    finally:
+        try:
+            if lg is not None:
+                bs.logout()
+        except Exception:
+            pass
+
+    if cache_path and len(items) >= 500:
+        try:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            cache_path.write_text(
+                json.dumps({"cached_ts": time.time(), "count": len(items), "items": items}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+    return items
+
+
+def parse_tencent_batch_quotes(raw_text: str, industry_map: Optional[Dict[str, str]] = None) -> List[Dict[str, Any]]:
+    """解析腾讯 qt.gtimg.cn 批量返回的 ~ 分隔行情文本。"""
+    ind_map = industry_map or {}
+    rows: List[Dict[str, Any]] = []
+    for line in (raw_text or "").splitlines():
+        line = line.strip()
+        if not line or '="' not in line:
+            continue
+        try:
+            lhs, rhs = line.split('="', 1)
+            code = normalize_ashare_code(lhs.replace("v_", "").strip())
+            body = rhs.rstrip('";').strip()
+            parts = body.split("~")
+            if len(parts) < 47 or not code:
+                continue
+            name = str(parts[1] or "").strip()
+            price = _to_float(parts[3])
+            amt_wan = _to_float(parts[37])  # 万元
+            turnover = _to_float(parts[38]) or 0.0
+            pe_ttm = _to_float(parts[39])
+            total_mv_yi = _to_float(parts[45])  # 亿元
+            pb = _to_float(parts[46])
+            if not name or not price or price <= 0:
+                continue
+            rows.append(
+                {
+                    "code": code,
+                    "name": name,
+                    "industry": ind_map.get(code, ""),
+                    "price": round(price, 2),
+                    "pe_ttm": pe_ttm,
+                    "pb": pb,
+                    "total_mv_yi": round(total_mv_yi, 2) if total_mv_yi else 0.0,
+                    "amount_yi": round(amt_wan / 10000.0, 3) if amt_wan else 0.0,
+                    "turnover_pct": turnover,
+                }
+            )
+        except Exception:
+            continue
+    return rows
+
+
+def fetch_tencent_market_snapshot_list(
+    universe: List[Dict[str, str]],
+    *,
+    batch_size: int = 80,
+    timeout: float = 8.0,
+    pause_sec: float = 0.55,
+) -> List[Dict[str, Any]]:
+    """
+    温和批量拉取：基于代码表每批 80 只拼接请求腾讯 qt.gtimg.cn，
+    全市场 ~5300 只仅需 ~66 次请求，随机停顿 0.55~0.95s，极低封禁风险。
+    """
+    if not universe:
+        return []
+    ind_map = {u["code"]: u.get("industry", "") for u in universe if u.get("code")}
+    codes = [u["code"] for u in universe if u.get("code")]
+    rows: List[Dict[str, Any]] = []
+    for i in range(0, len(codes), batch_size):
+        chunk = codes[i : i + batch_size]
+        url = f"https://qt.gtimg.cn/q={','.join(chunk)}"
+        headers = {
+            "User-Agent": random.choice(_USER_AGENTS),
+            "Referer": "https://gu.qq.com/",
+            "Connection": "close",
+        }
+        raw_text = ""
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as resp:
+                    raw_text = resp.read().decode("gbk", errors="ignore")
+                break
+            except Exception as exc:
+                if attempt < 2:
+                    time.sleep(1.2 * (attempt + 1) + random.uniform(0.3, 0.8))
+                else:
+                    print(f"[WARN] 腾讯批量行情第 {i // batch_size + 1} 批失败: {exc}", file=sys.stderr)
+        if raw_text:
+            rows.extend(parse_tencent_batch_quotes(raw_text, industry_map=ind_map))
+        if pause_sec > 0 and (i + batch_size) < len(codes):
+            time.sleep(pause_sec + random.uniform(0.15, 0.45))
+    return rows
+
+
 def fetch_sina_market_snapshot_list(
     *,
     max_pages: int = 35,
@@ -276,7 +430,7 @@ def prefilter_market_candidates(
     min_mv_yi: float = 50.0,
     min_amount_yi: float = 0.8,
     max_per_industry: int = 8,
-    max_candidates: int = 180,
+    max_candidates: int = 60,
 ) -> List[Dict[str, Any]]:
     """
     第一层漏斗：按大资金市值与流动性门槛过滤，按真实行业匹配估值模型，
@@ -359,7 +513,29 @@ def _load_or_fetch_snapshot_list(
                 return items
         except Exception:
             pass
-    items = fetch_ashare_market_snapshot_list(stop_below_amount_yi=max(0.2, min_amount_yi * 0.5))
+
+    items: List[Dict[str, Any]] = []
+    # 优先方案：Baostock 代码与行业底座（7天缓存）+ 腾讯批量行情（温和停顿，极低反爬风险）
+    universe = fetch_universe_via_baostock(data_root=data_root)
+    if len(universe) >= 500:
+        items = fetch_tencent_market_snapshot_list(universe)
+
+    # 次选兜底：新浪财经全市场列表（温和限速 + 提前截断，避免东财被封）
+    if len(items) < 100:
+        items = fetch_sina_market_snapshot_list(
+            pause_sec=0.85,
+            stop_below_amount_yi=max(0.3, min_amount_yi * 0.5),
+        )
+
+    # 最后兜底：仅当腾讯+新浪均失败时才温和尝试东财（且限制最多 20 页）
+    if len(items) < 100:
+        items = fetch_ashare_market_snapshot_list(
+            max_pages=20,
+            pause_sec=1.0,
+            stop_below_amount_yi=max(0.3, min_amount_yi * 0.5),
+            enable_sina_fallback=False,
+        )
+
     if cache_path and len(items) >= 100:
         try:
             cache_path.parent.mkdir(parents=True, exist_ok=True)
@@ -377,12 +553,12 @@ def run_market_screener(
     data_root: Optional[Path] = None,
     min_mv_yi: float = 50.0,
     min_amount_yi: float = 0.8,
-    max_candidates: int = 180,
+    max_candidates: int = 60,
     top_n: int = 25,
-    top_llm: int = 15,
+    top_llm: int = 10,
     use_llm: bool = True,
     force_refresh: bool = False,
-    eval_pause_sec: float = 0.35,
+    eval_pause_sec: float = 1.2,
     snapshot_list_fetcher: Optional[Callable[[], List[Dict[str, Any]]]] = None,
     evaluator_fn: Optional[Callable[..., Optional[Dict[str, Any]]]] = None,
     llm_client: Optional[OpenAICompatibleLLMClient] = None,
