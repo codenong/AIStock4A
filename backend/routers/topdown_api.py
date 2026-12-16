@@ -20,6 +20,7 @@ from fastapi import APIRouter, Query
 
 from datasource.local_data_adapter import load_breadth_from_sentiment
 from datasource.market_screener import run_market_screener
+from datasource.quality_screener import run_quality_screener
 from datasource.valuation_engine import (
     enrich_cyclical_with_valuations,
     enrich_pool_with_valuations,
@@ -72,6 +73,8 @@ def get_overview_payload(data_root: Optional[Path] = None) -> Dict[str, Any]:
     event_timeline = _read_json(td_dir / "event_timeline.json", {"updated_at": "", "events": {}})
     negative_impacts = _read_json(td_dir / "negative_impacts.json", [])
     market_screener = _read_json(td_dir / "market_screener.json", {"updated_at": "", "items": []})
+    quality_screener = _read_json(td_dir / "quality_screener.json", {"updated_at": "", "items": []})
+    screener_intersection = _read_json(td_dir / "screener_intersection.json", {"updated_at": "", "count": 0, "items": []})
 
     # 计算当前全局市场闸门状态
     valuations_map = load_valuations_map(td_dir / "valuations.json")
@@ -116,6 +119,8 @@ def get_overview_payload(data_root: Optional[Path] = None) -> Dict[str, Any]:
             "event_timeline": event_timeline,
             "negative_impacts": negative_impacts,
             "market_screener": market_screener,
+            "quality_screener": quality_screener,
+            "screener_intersection": screener_intersection,
             "strategic_whitelist": whitelist,
             "pending_plans": pending_plans,
             "positions": positions,
@@ -285,6 +290,21 @@ def topdown_screener_run(
     use_llm: int = Query(default=1),
 ) -> Dict[str, Any]:
     res = run_market_screener(
+        data_root=_resolve_data_root(),
+        max_candidates=max_candidates,
+        top_n=top_n,
+        use_llm=bool(use_llm),
+    )
+    return {"ok": True, "data": res}
+
+
+@router.post("/quality/run")
+def topdown_quality_run(
+    max_candidates: int = Query(default=60),
+    top_n: int = Query(default=25),
+    use_llm: int = Query(default=1),
+) -> Dict[str, Any]:
+    res = run_quality_screener(
         data_root=_resolve_data_root(),
         max_candidates=max_candidates,
         top_n=top_n,

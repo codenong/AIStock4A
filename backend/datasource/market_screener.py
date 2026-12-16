@@ -442,7 +442,8 @@ def prefilter_market_candidates(
     rows: List[Dict[str, Any]],
     *,
     min_mv_yi: float = 50.0,
-    min_amount_yi: float = 1.5,
+    min_amount_yi: float = 1.0,
+    min_avg_amount_20d_yi: float = 1.2,
     min_turnover_pct: float = 0.6,
     max_per_industry: int = 4,
     max_candidates: int = 60,
@@ -525,7 +526,8 @@ def _load_or_fetch_snapshot_list(
     snapshot_list_fetcher: Optional[Callable[[], List[Dict[str, Any]]]],
     cache_ttl_sec: int = 14400,
     force_refresh: bool = False,
-    min_amount_yi: float = 1.5,
+    min_amount_yi: float = 1.0,
+    min_avg_amount_20d_yi: float = 1.2,
     min_turnover_pct: float = 0.6,
     min_vol_ratio_5_20: float = 0.65,
 ) -> List[Dict[str, Any]]:
@@ -580,7 +582,8 @@ def run_market_screener(
     *,
     data_root: Optional[Path] = None,
     min_mv_yi: float = 50.0,
-    min_amount_yi: float = 1.5,
+    min_amount_yi: float = 1.0,
+    min_avg_amount_20d_yi: float = 1.2,
     min_turnover_pct: float = 0.6,
     min_vol_ratio_5_20: float = 0.65,
     max_candidates: int = 60,
@@ -658,7 +661,7 @@ def run_market_screener(
             vr520 = val.get("vol_ratio_5_20")
             if (
                 val.get("liquidity_tier") == "LOW"
-                or (avg20 is not None and float(avg20) < min_amount_yi)
+                or (avg20 is not None and float(avg20) < min_avg_amount_20d_yi)
                 or (turn_v is not None and float(turn_v) < min_turnover_pct)
             ):
                 stats["low_liq"] += 1
@@ -814,4 +817,10 @@ def run_market_screener(
         out_path = Path(data_root) / "topdown" / "market_screener.json"
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        try:
+            from datasource.quality_screener import compute_screener_intersection
+            inter = compute_screener_intersection(data_root)
+            payload["intersection_count"] = inter.get("count", 0)
+        except Exception:
+            pass
     return payload

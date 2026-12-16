@@ -26,7 +26,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Run 3-layer A-share market value & odds screener")
     parser.add_argument("--data-root", default=None)
     parser.add_argument("--min-mv", type=float, default=50.0, help="Min total market cap in 亿元")
-    parser.add_argument("--min-amount", type=float, default=1.5, help="Min daily turnover in 亿元")
+    parser.add_argument("--min-amount", type=float, default=1.0, help="Min daily turnover in 亿元")
     parser.add_argument("--max-candidates", type=int, default=60)
     parser.add_argument("--top-n", type=int, default=25)
     parser.add_argument("--no-llm", action="store_true")

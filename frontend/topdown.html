@@ -103,6 +103,7 @@
         <button class="btn" onclick="triggerHourlyWatch()">巡检观察事件</button>
         <button class="btn" onclick="triggerValuationRun()" title="更新大资金底价与赔率估值">💎 更新估值</button>
         <button class="btn" onclick="triggerScreenerRun()" title="全市场三层漏斗扫描高性价比标的">🔍 全市场性价比扫雷</button>
+        <button class="btn" onclick="triggerQualityRun()" title="全市场筛选高ROE+正增长+低负债好公司并计算交集">🏆 好公司筛选</button>
         <button class="btn" onclick="triggerRun(1)">干跑预览</button>
         <button class="btn btn-primary" onclick="triggerRun(0)">强制运行一次</button>
         <button id="refreshBtn" class="btn" onclick="manualRefresh()" title="强制开启整点5分钟自动刷新，点击立即刷新">🔄 立即刷新 (最后刷新: <span id="lastRefreshMsg">--:--:--</span>)</button>
@@ -182,7 +183,23 @@
       <div id="tierList"></div>
     </div>
 
+    <div class="panel" style="border-color: rgba(16, 185, 129, 0.5);">
+      <h2>
+        <span>🎯 双优交集 · 重点观察（好公司 × 性价比 · 可左侧分批网格）<span id="interMeta" style="font-size:12px;color:var(--muted);font-weight:400;margin-left:8px;"></span></span>
+        <span id="interCount" class="badge badge-green">0</span>
+      </h2>
+      <div id="interList"></div>
+    </div>
+
     <div class="panel">
+      <h2>
+        <span>🏆 全市场好公司池（高ROE + 利润正增长 + 低负债 + AI真假增长拆账）<span id="qualityMeta" style="font-size:12px;color:var(--muted);font-weight:400;margin-left:8px;"></span></span>
+        <span id="qualityCount" class="badge badge-blue">0</span>
+      </h2>
+      <div id="qualityList"></div>
+    </div>
+
+        <div class="panel">
       <h2>
         <span>🔍 全市场性价比扫雷（定量估值初筛 + 精算赔率排雷 + AI景气边际验证）<span id="screenerMeta" style="font-size:12px;color:var(--muted);font-weight:400;margin-left:8px;"></span></span>
         <span id="screenerCount" class="badge badge-green">0</span>
@@ -521,6 +538,54 @@
       document.getElementById("wlCount").textContent = totalWl;
       renderTierList();
 
+      const inter = data.screener_intersection || {};
+      const interItems = inter.items || [];
+      document.getElementById("interCount").textContent = interItems.length;
+      document.getElementById("interMeta").textContent = inter.updated_at ? `更新于 ${inter.updated_at}` : '';
+      document.getElementById("interList").innerHTML = interItems.length ? interItems.map(x => {
+        const qBadge = x.quality_tier === '核心优质'
+          ? '<span class="badge badge-green">🌟 核心优质</span>'
+          : (x.quality_tier ? `<span class="badge badge-amber">${x.quality_tier}</span>` : '');
+        const matchBadge = `<span class="badge badge-blue">${x.match_type || '双优交集'}</span>`;
+        const oddsTxt = x.odds != null ? `赔率 ${x.odds}:1` : (x.odds_label || x.odds_tier || '');
+        return `
+          <div class="item-card open" style="border-color: rgba(16, 185, 129, 0.45);">
+            <div class="item-head">
+              <span class="item-title">${x.name} (${x.code}) <span style="font-size:12px;color:var(--muted);font-weight:400;">· ${x.industry || '-'}</span></span>
+              <div>${matchBadge} ${qBadge} <span class="badge badge-green">${oddsTxt}</span></div>
+            </div>
+            <div class="item-meta">现价 ${x.price ?? '-'} · ROE ${x.implied_roe_pct ?? '-'}% · 净利同比 ${x.yoy_profit_growth_pct != null ? x.yoy_profit_growth_pct + '%' : '-'} · 负债率 ${x.debt_ratio != null ? x.debt_ratio + '%' : '-'} · 20日均额 ${x.avg_amount_20d_yi ?? '-'}亿</div>
+            ${x.grid_note ? `<div class="item-meta" style="color:#86efac;">${x.grid_note}</div>` : ''}
+            ${(x.moat_logic || x.profit_purity) ? `<div class="item-meta" style="color:#cbd5e1;">${x.moat_logic ? '壁垒: ' + x.moat_logic : ''}${x.moat_logic && x.profit_purity ? ' ｜ ' : ''}${x.profit_purity ? '盈利纯度: ' + x.profit_purity : ''}</div>` : ''}
+          </div>
+        `;
+      }).join("") : '<div class="empty">暂无同时满足“好公司 × 性价比”的交集标的（请先分别运行“🏆 好公司筛选”与“🔍 全市场性价比扫雷”）</div>';
+
+      const ql = data.quality_screener || {};
+      const qlItems = ql.items || [];
+      document.getElementById("qualityCount").textContent = qlItems.length;
+      document.getElementById("qualityMeta").textContent = ql.updated_at
+        ? `扫描 ${ql.scanned_total || 0} → 初筛 ${ql.prefiltered_count || 0} → 达标 ${ql.qualified_count || 0} · 耗时 ${ql.elapsed_sec || '-'}s · ${ql.updated_at}`
+        : '';
+      document.getElementById("qualityList").innerHTML = qlItems.length ? qlItems.map(q => {
+        const qBadge = q.quality_tier === '核心优质'
+          ? '<span class="badge badge-green">🌟 核心优质</span>'
+          : (q.quality_tier === '伪增长'
+            ? '<span class="badge badge-red">伪增长</span>'
+            : (q.quality_tier ? `<span class="badge badge-amber">${q.quality_tier}</span>` : ''));
+        const oddsTxt = q.odds != null ? `赔率 ${q.odds}:1` : (q.odds_label || '-');
+        return `
+          <div class="item-card open">
+            <div class="item-head">
+              <span class="item-title">${q.name} (${q.code}) <span style="font-size:12px;color:var(--muted);font-weight:400;">· ${q.industry || '-'}</span></span>
+              <div>${qBadge} <span class="badge badge-blue">质量分 ${q.quality_score ?? '-'}</span> <span class="badge badge-amber">${oddsTxt}</span></div>
+            </div>
+            <div class="item-meta">现价 ${q.price ?? '-'} · 隐含ROE ${q.implied_roe_pct ?? '-'}% · 净利同比 ${q.yoy_profit_growth_pct != null ? q.yoy_profit_growth_pct + '%' : '-'} · 负债率 ${q.debt_ratio != null ? q.debt_ratio + '%' : '-'} · PE ${q.pe_ttm ?? '-'}x · PB ${q.pb ?? '-'}x · 20日均额 ${q.avg_amount_20d_yi ?? '-'}亿</div>
+            ${(q.moat_logic || q.profit_purity) ? `<div class="item-meta" style="color:#cbd5e1;">${q.moat_logic ? '壁垒: ' + q.moat_logic : ''}${q.moat_logic && q.profit_purity ? ' ｜ ' : ''}${q.profit_purity ? '盈利纯度: ' + q.profit_purity : ''}</div>` : ''}
+          </div>
+        `;
+      }).join("") : '<div class="empty">暂无好公司筛选结果（可点击右上角“🏆 好公司筛选”或运行 python -m jobs.quality_job）</div>';
+
       const sc = data.market_screener || {};
       const scItems = sc.items || [];
       document.getElementById("screenerCount").textContent = scItems.length;
@@ -640,6 +705,20 @@
         await loadOverview();
       } catch (e) {
         msg.textContent = "全市场扫雷失败: " + e.message;
+      }
+    }
+
+    async function triggerQualityRun() {
+      const msg = document.getElementById("statusMsg");
+      msg.textContent = "正在执行全市场好公司筛选与交集计算...";
+      try {
+        const res = await fetch("/api/topdown/quality/run", { method: "POST" });
+        const json = await res.json();
+        const d = json.data || {};
+        msg.textContent = `好公司筛选完成 (达标 ${d.qualified_count || 0} · 交集 ${d.intersection_count || 0} 只)`;
+        await loadOverview();
+      } catch (e) {
+        msg.textContent = "好公司筛选失败: " + e.message;
       }
     }
 
