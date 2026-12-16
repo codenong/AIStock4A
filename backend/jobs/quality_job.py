@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 from datasource.env_loader import load_dotenv_safe
+from datasource.market_screener import get_screener_max_candidates
 from datasource.quality_screener import run_quality_screener
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
@@ -30,7 +31,7 @@ def main() -> int:
     parser.add_argument("--min-roe", type=float, default=12.0)
     parser.add_argument("--min-yoy", type=float, default=10.0)
     parser.add_argument("--max-debt", type=float, default=60.0)
-    parser.add_argument("--max-candidates", type=int, default=60)
+    parser.add_argument("--max-candidates", type=int, default=get_screener_max_candidates())
     parser.add_argument("--top-n", type=int, default=25)
     parser.add_argument("--no-llm", action="store_true")
     parser.add_argument("--debug", action="store_true")

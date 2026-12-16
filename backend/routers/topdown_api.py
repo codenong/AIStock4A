@@ -19,7 +19,7 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, Query
 
 from datasource.local_data_adapter import load_breadth_from_sentiment
-from datasource.market_screener import run_market_screener
+from datasource.market_screener import get_screener_max_candidates, run_market_screener
 from datasource.quality_screener import run_quality_screener
 from datasource.valuation_engine import (
     enrich_cyclical_with_valuations,
@@ -260,14 +260,76 @@ def start_hourly_watch_background() -> bool:
         return True
 
 
+
+_DAILY_SCREENER_LOCK = threading.Lock()
+_DAILY_SCREENER_STARTED = False
+
+
+def _seconds_until_daily_time(target_hhmm: str = "19:00", now: Optional[datetime] = None) -> float:
+    """计算距离下一个每日定时时刻（默认 19:00）的秒数。"""
+    current = now or datetime.now()
+    try:
+        hh, mm = [int(x) for x in target_hhmm.strip().split(":", 1)]
+    except Exception:
+        hh, mm = 19, 0
+    target = current.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    if target <= current:
+        target = target + timedelta(days=1)
+    return max(1.0, (target - current).total_seconds())
+
+
+def _daily_screener_worker() -> None:
+    target_hhmm = os.getenv("DAILY_SCREENER_TIME", "19:00").strip() or "19:00"
+    while True:
+        wait_sec = _seconds_until_daily_time(target_hhmm)
+        next_dt = (datetime.now() + timedelta(seconds=wait_sec)).strftime("%Y-%m-%d %H:%M:%S")
+        print(
+            f"[daily-screener] 等待下一次定时扫盘: {next_dt} (约 {int(wait_sec)} 秒后)",
+            file=sys.stderr,
+            flush=True,
+        )
+        time.sleep(wait_sec)
+        root = _resolve_data_root()
+        max_c = get_screener_max_candidates()
+        print(f"[daily-screener] {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} 开始执行全市场性价比+好公司双池扫描 (max_candidates={max_c})...", file=sys.stderr, flush=True)
+        try:
+            v_res = run_market_screener(data_root=root, max_candidates=max_c, force_refresh=True)
+            print(f"[daily-screener] 性价比扫雷完成: 合格 {v_res.get('qualified_count', 0)} 只 -> Top {len(v_res.get('items', []))} 只", file=sys.stderr, flush=True)
+        except Exception as exc:
+            print(f"[WARN] 定时性价比扫雷异常: {exc}", file=sys.stderr, flush=True)
+        try:
+            q_res = run_quality_screener(data_root=root, max_candidates=max_c, force_refresh=False)
+            print(f"[daily-screener] 好公司筛选完成: 合格 {q_res.get('qualified_count', 0)} 只 -> 交集 {q_res.get('intersection_count', 0)} 只", file=sys.stderr, flush=True)
+        except Exception as exc:
+            print(f"[WARN] 定时好公司筛选异常: {exc}", file=sys.stderr, flush=True)
+
+
+def start_daily_screener_background() -> bool:
+    """拉起每日 19:00 全市场双池定时扫描线程（幂等防重复）。"""
+    global _DAILY_SCREENER_STARTED
+    enabled = os.getenv("DAILY_SCREENER_ENABLED", "1").strip().lower() not in ("0", "false", "no")
+    if not enabled:
+        print("[daily-screener] 已通过 DAILY_SCREENER_ENABLED=0 禁用", file=sys.stderr, flush=True)
+        return False
+    with _DAILY_SCREENER_LOCK:
+        if _DAILY_SCREENER_STARTED:
+            return False
+        t = threading.Thread(target=_daily_screener_worker, name="daily-screener", daemon=True)
+        t.start()
+        _DAILY_SCREENER_STARTED = True
+        return True
+
+
 @router.on_event("startup")
 def _on_topdown_startup() -> None:
     start_hourly_watch_background()
+    start_daily_screener_background()
 
 
 # 若 main.py 使用 FastAPI lifespan，@router.on_event("startup") 不会被执行，因此在模块挂载时兜底启动
 if os.getenv("PYTEST_CURRENT_TEST") is None:
     start_hourly_watch_background()
+    start_daily_screener_background()
 
 
 @router.post("/valuation/run")
@@ -285,13 +347,13 @@ def topdown_valuation_run(
 
 @router.post("/screener/run")
 def topdown_screener_run(
-    max_candidates: int = Query(default=60),
+    max_candidates: Optional[int] = Query(default=None),
     top_n: int = Query(default=25),
     use_llm: int = Query(default=1),
 ) -> Dict[str, Any]:
     res = run_market_screener(
         data_root=_resolve_data_root(),
-        max_candidates=max_candidates,
+        max_candidates=max_candidates if max_candidates is not None else get_screener_max_candidates(),
         top_n=top_n,
         use_llm=bool(use_llm),
     )
@@ -300,13 +362,13 @@ def topdown_screener_run(
 
 @router.post("/quality/run")
 def topdown_quality_run(
-    max_candidates: int = Query(default=60),
+    max_candidates: Optional[int] = Query(default=None),
     top_n: int = Query(default=25),
     use_llm: int = Query(default=1),
 ) -> Dict[str, Any]:
     res = run_quality_screener(
         data_root=_resolve_data_root(),
-        max_candidates=max_candidates,
+        max_candidates=max_candidates if max_candidates is not None else get_screener_max_candidates(),
         top_n=top_n,
         use_llm=bool(use_llm),
     )

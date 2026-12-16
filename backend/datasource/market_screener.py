@@ -11,6 +11,7 @@ Stage 65: 全市场高性价比漏斗扫描器 (Market Value & Odds Screener)
 from __future__ import annotations
 
 import json
+import os
 import random
 import sys
 import time
@@ -54,6 +55,18 @@ class ScreenerOutlookItem(BaseModel):
 
 class ScreenerOutlookOutput(BaseModel):
     items: List[ScreenerOutlookItem] = Field(default_factory=list)
+
+
+
+def get_screener_max_candidates(default: int = 200) -> int:
+    """读取环境变量 SCREENER_MAX_CANDIDATES（默认 200，范围 20~1000）。"""
+    raw = os.getenv("SCREENER_MAX_CANDIDATES", "").strip()
+    if not raw:
+        return default
+    try:
+        return max(20, min(1000, int(raw)))
+    except Exception:
+        return default
 
 
 def _to_float(val: Any) -> Optional[float]:
@@ -446,12 +459,14 @@ def prefilter_market_candidates(
     min_avg_amount_20d_yi: float = 1.2,
     min_turnover_pct: float = 0.6,
     max_per_industry: int = 4,
-    max_candidates: int = 60,
+    max_candidates: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
     """
     第一层漏斗：按大资金市值与流动性门槛过滤，按真实行业匹配估值模型，
     并在各行业内均衡挑选估值初步偏低的目标（避免单一板块挤占全部名额）。
     """
+    if max_candidates is None:
+        max_candidates = get_screener_max_candidates()
     scored: List[Dict[str, Any]] = []
     for r in rows:
         name = str(r.get("name") or "")
@@ -586,7 +601,7 @@ def run_market_screener(
     min_avg_amount_20d_yi: float = 1.2,
     min_turnover_pct: float = 0.6,
     min_vol_ratio_5_20: float = 0.65,
-    max_candidates: int = 60,
+    max_candidates: Optional[int] = None,
     top_n: int = 25,
     max_per_industry_final: int = 4,
     top_llm: int = 10,
@@ -600,6 +615,8 @@ def run_market_screener(
     debug: bool = False,
 ) -> Dict[str, Any]:
     """执行三层全市场性价比扫描并落盘至 data/topdown/market_screener.json。"""
+    if max_candidates is None:
+        max_candidates = get_screener_max_candidates()
     t0 = time.monotonic()
     raw_list = _load_or_fetch_snapshot_list(
         data_root=data_root,

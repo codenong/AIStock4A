@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 
 from datasource.global_market_fetcher import OpenAICompatibleLLMClient, normalize_ashare_code
 from datasource.global_signals import GlobalTheme, search_global_news
-from datasource.market_screener import _is_excluded_financial, _load_or_fetch_snapshot_list, _to_float
+from datasource.market_screener import _is_excluded_financial, _load_or_fetch_snapshot_list, _to_float, get_screener_max_candidates
 from datasource.valuation_engine import (
     evaluate_stock_valuation,
     fetch_eastmoney_risk_notices,
@@ -63,9 +63,11 @@ def prefilter_quality_candidates(
     min_roe_pct: float = 12.0,
     max_pe_ttm: float = 35.0,
     max_per_industry: int = 4,
-    max_candidates: int = 60,
+    max_candidates: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
     """第一层：利用 PB/PE 隐含 ROE (PB / PE_TTM) 在全市场筛选高赚钱效率的好公司候选。"""
+    if max_candidates is None:
+        max_candidates = get_screener_max_candidates()
     scored: List[Dict[str, Any]] = []
     for r in rows:
         name = str(r.get("name") or "")
@@ -251,7 +253,7 @@ def run_quality_screener(
     min_roe_pct: float = 12.0,
     min_yoy_growth_pct: float = 10.0,
     max_debt_ratio: float = 60.0,
-    max_candidates: int = 60,
+    max_candidates: Optional[int] = None,
     top_n: int = 25,
     max_per_industry_final: int = 4,
     top_llm: int = 10,
@@ -266,6 +268,8 @@ def run_quality_screener(
     debug: bool = False,
 ) -> Dict[str, Any]:
     """执行全市场好公司三层筛选，落盘 quality_screener.json 并自动刷新交集池。"""
+    if max_candidates is None:
+        max_candidates = get_screener_max_candidates()
     t0 = time.monotonic()
     raw_list = _load_or_fetch_snapshot_list(
         data_root=data_root,
