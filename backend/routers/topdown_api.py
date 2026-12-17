@@ -20,6 +20,7 @@ from fastapi import APIRouter, Query
 
 from datasource.local_data_adapter import load_breadth_from_sentiment
 from datasource.market_screener import get_screener_max_candidates, run_market_screener
+from datasource.intersection_screener import run_intersection_screener
 from datasource.quality_screener import run_quality_screener
 from datasource.valuation_engine import (
     enrich_cyclical_with_valuations,
@@ -293,15 +294,20 @@ def _daily_screener_worker() -> None:
         max_c = get_screener_max_candidates()
         print(f"[daily-screener] {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} 开始执行全市场性价比+好公司双池扫描 (max_candidates={max_c})...", file=sys.stderr, flush=True)
         try:
-            v_res = run_market_screener(data_root=root, max_candidates=max_c, force_refresh=True)
+            v_res = run_market_screener(data_root=root, max_candidates=max_c, use_llm=False, force_refresh=True)
             print(f"[daily-screener] 性价比扫雷完成: 合格 {v_res.get('qualified_count', 0)} 只 -> Top {len(v_res.get('items', []))} 只", file=sys.stderr, flush=True)
         except Exception as exc:
             print(f"[WARN] 定时性价比扫雷异常: {exc}", file=sys.stderr, flush=True)
         try:
-            q_res = run_quality_screener(data_root=root, max_candidates=max_c, force_refresh=False)
-            print(f"[daily-screener] 好公司筛选完成: 合格 {q_res.get('qualified_count', 0)} 只 -> 交集 {q_res.get('intersection_count', 0)} 只", file=sys.stderr, flush=True)
+            q_res = run_quality_screener(data_root=root, max_candidates=max_c, use_llm=False, force_refresh=False)
+            print(f"[daily-screener] 好公司筛选完成: 合格 {q_res.get('qualified_count', 0)} 只 -> Top {len(q_res.get('items', []))} 只", file=sys.stderr, flush=True)
         except Exception as exc:
             print(f"[WARN] 定时好公司筛选异常: {exc}", file=sys.stderr, flush=True)
+        try:
+            i_res = run_intersection_screener(data_root=root, use_llm=True)
+            print(f"[daily-screener] 双优交集复核完成: 初步 {i_res.get('prelim_count', 0)} 只 -> LLM {i_res.get('llm_reviewed_count', 0)} 只 -> 最终 {i_res.get('count', 0)} 只", file=sys.stderr, flush=True)
+        except Exception as exc:
+            print(f"[WARN] 定时双优交集复核异常: {exc}", file=sys.stderr, flush=True)
 
 
 def start_daily_screener_background() -> bool:
@@ -349,7 +355,7 @@ def topdown_valuation_run(
 def topdown_screener_run(
     max_candidates: Optional[int] = Query(default=None),
     top_n: int = Query(default=25),
-    use_llm: int = Query(default=1),
+    use_llm: int = Query(default=0),
 ) -> Dict[str, Any]:
     res = run_market_screener(
         data_root=_resolve_data_root(),
@@ -364,12 +370,25 @@ def topdown_screener_run(
 def topdown_quality_run(
     max_candidates: Optional[int] = Query(default=None),
     top_n: int = Query(default=25),
-    use_llm: int = Query(default=1),
+    use_llm: int = Query(default=0),
 ) -> Dict[str, Any]:
     res = run_quality_screener(
         data_root=_resolve_data_root(),
         max_candidates=max_candidates if max_candidates is not None else get_screener_max_candidates(),
         top_n=top_n,
+        use_llm=bool(use_llm),
+    )
+    return {"ok": True, "data": res}
+
+
+@router.post("/intersection/run")
+def topdown_intersection_run(
+    top_llm: Optional[int] = Query(default=None),
+    use_llm: int = Query(default=1),
+) -> Dict[str, Any]:
+    res = run_intersection_screener(
+        data_root=_resolve_data_root(),
+        top_llm=top_llm,
         use_llm=bool(use_llm),
     )
     return {"ok": True, "data": res}

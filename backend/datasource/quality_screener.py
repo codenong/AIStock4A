@@ -376,7 +376,7 @@ def run_quality_screener(
     max_per_industry_final: int = 4,
     top_llm: Optional[int] = None,
     llm_only_intersection: bool = True,
-    use_llm: bool = True,
+    use_llm: bool = False,
     force_refresh: bool = False,
     eval_pause_sec: float = 1.0,
     snapshot_list_fetcher: Optional[Callable[[], List[Dict[str, Any]]]] = None,
@@ -654,6 +654,5 @@ def run_quality_screener(
         out_path = Path(data_root) / "topdown" / "quality_screener.json"
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        inter = compute_screener_intersection(data_root)
-        payload["intersection_count"] = inter.get("count", 0)
+        # Stage 86: 交集筛选与统一 LLM 复核已拆分至 jobs.intersection_job
     return payload

@@ -35,7 +35,8 @@ def main() -> int:
     parser.add_argument("--top-n", type=int, default=25)
     parser.add_argument("--top-llm", type=int, default=get_screener_top_llm(), help="Max stocks sent to LLM (env SCREENER_TOP_LLM)")
     parser.add_argument("--llm-all", action="store_true", help="Call LLM on all top_n instead of only preliminary intersection")
-    parser.add_argument("--no-llm", action="store_true")
+    parser.add_argument("--with-llm", action="store_true", help="Optional: run LLM inside this pool (default off; use jobs.intersection_job)")
+    parser.add_argument("--no-llm", action="store_true", help="Deprecated compatibility flag (already default off)")
     parser.add_argument("--debug", action="store_true")
     args = parser.parse_args()
 
@@ -51,13 +52,12 @@ def main() -> int:
         top_n=args.top_n,
         top_llm=args.top_llm,
         llm_only_intersection=not args.llm_all,
-        use_llm=not args.no_llm,
+        use_llm=bool(args.with_llm and not args.no_llm),
         debug=args.debug,
     )
     print(
         f"[quality] 扫描 {res['scanned_total']} 只 -> 初筛 {res['prefiltered_count']} 只 -> "
-        f"合格 {res['qualified_count']} 只 -> 输出 Top {len(res['items'])} 只 | "
-        f"双优交集 {res.get('intersection_count', 0)} 只 (耗时 {res['elapsed_sec']}s)"
+        f"合格 {res['qualified_count']} 只 -> 输出 Top {len(res['items'])} 只 (耗时 {res['elapsed_sec']}s)"
     )
     return 0
 

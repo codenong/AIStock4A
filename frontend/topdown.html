@@ -103,7 +103,8 @@
         <button class="btn" onclick="triggerHourlyWatch()">巡检观察事件</button>
         <button class="btn" onclick="triggerValuationRun()" title="更新大资金底价与赔率估值">💎 更新估值</button>
         <button class="btn" onclick="triggerScreenerRun()" title="全市场三层漏斗扫描高性价比标的">🔍 全市场性价比扫雷</button>
-        <button class="btn" onclick="triggerQualityRun()" title="全市场筛选高ROE+正增长+低负债好公司并计算交集">🏆 好公司筛选</button>
+        <button class="btn" onclick="triggerQualityRun()" title="全市场纯定量筛选高ROE+正增长+低负债好公司">🏆 好公司筛选</button>
+        <button class="btn" onclick="triggerIntersectionRun()" title="仅对双池交集标的执行 1 次买方 LLM 复核与淘汰">🎯 双优交集复核</button>
         <button class="btn" onclick="triggerRun(1)">干跑预览</button>
         <button class="btn btn-primary" onclick="triggerRun(0)">强制运行一次</button>
         <button id="refreshBtn" class="btn" onclick="manualRefresh()" title="强制开启整点5分钟自动刷新，点击立即刷新">🔄 立即刷新 (最后刷新: <span id="lastRefreshMsg">--:--:--</span>)</button>
@@ -721,6 +722,20 @@
         await loadOverview();
       } catch (e) {
         msg.textContent = "好公司筛选失败: " + e.message;
+      }
+    }
+
+    async function triggerIntersectionRun() {
+      const msg = document.getElementById("statusMsg");
+      msg.textContent = "正在计算双优交集并执行 AI 复核...";
+      try {
+        const res = await fetch("/api/topdown/intersection/run", { method: "POST" });
+        const json = await res.json();
+        const d = json.data || {};
+        msg.textContent = `双优交集完成 (初步 ${d.prelim_count || 0} → LLM复核 ${d.llm_reviewed_count || 0} → 最终 ${d.count || 0} 只)`;
+        await loadOverview();
+      } catch (e) {
+        msg.textContent = "双优交集复核失败: " + e.message;
       }
     }
 
