@@ -881,12 +881,71 @@ def fetch_baostock_kline(code: str, lookback: int = 750) -> List[list]:
             return []
 
 
-def fetch_financial_reports(code: str, page_size: int = 8) -> List[Dict[str, Any]]:
-    """统一财报入口：优先 Baostock，缺失或未安装时兜底东财。"""
+
+def _resolve_ve_data_root() -> Path:
+    env_dir = os.getenv("ASTOCK_DATA_DIR", "").strip()
+    return Path(env_dir) if env_dir else (Path(__file__).resolve().parents[1] / "data")
+
+
+def _financial_cache_ttl_sec(now: Optional[datetime] = None) -> int:
+    """财报披露季（1/4/8/10月）缩短为 3 天，其余非披露月缓存 21 天。"""
+    month = (now or datetime.now()).month
+    if month in (1, 4, 8, 10):
+        return 3 * 86400
+    return 21 * 86400
+
+
+def _dividend_cache_ttl_sec(now: Optional[datetime] = None) -> int:
+    """分红派息集中期（4~8月）缓存 14 天，其余月份缓存 30 天。"""
+    month = (now or datetime.now()).month
+    if month in (4, 5, 6, 7, 8):
+        return 14 * 86400
+    return 30 * 86400
+
+
+def _read_disk_cache(path: Path, ttl_sec: int) -> Any:
+    if not path.exists():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return None
+        ts = float(raw.get("cached_ts") or 0.0)
+        if (time.time() - ts) >= ttl_sec:
+            return None
+        return raw.get("data")
+    except Exception:
+        return None
+
+
+def _write_disk_cache(path: Path, code: str, data: Any) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(
+            json.dumps({"code": code, "cached_ts": time.time(), "data": data}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        tmp.replace(path)
+    except Exception:
+        pass
+
+
+def fetch_financial_reports(code: str, page_size: int = 8, use_cache: bool = True) -> List[Dict[str, Any]]:
+    """统一财报入口：本地缓存(披露季3天/非披露季21天) -> Baostock -> 东财兜底。"""
+    norm = normalize_ashare_code(code)
+    cache_path = (_resolve_ve_data_root() / "topdown" / "financial_cache" / f"{norm}.json") if norm else None
+    if use_cache and cache_path is not None:
+        cached = _read_disk_cache(cache_path, _financial_cache_ttl_sec())
+        if isinstance(cached, list) and cached:
+            return cached[:page_size]
+
     reps = fetch_baostock_financial_reports(code, page_size=page_size)
-    if reps:
-        return reps
-    return fetch_eastmoney_financial_reports(code, page_size=page_size)
+    if not reps:
+        reps = fetch_eastmoney_financial_reports(code, page_size=page_size)
+    if reps and use_cache and cache_path is not None:
+        _write_disk_cache(cache_path, norm, reps)
+    return reps
 
 
 def fetch_baostock_dividend_history(code: str, years: int = 3) -> Optional[float]:
@@ -929,12 +988,21 @@ def fetch_baostock_dividend_history(code: str, years: int = 3) -> Optional[float
             return None
 
 
-def fetch_dividend_history(code: str, years: int = 3) -> Optional[float]:
-    """统一分红入口：优先 Baostock，失败时兜底东财。"""
+def fetch_dividend_history(code: str, years: int = 3, use_cache: bool = True) -> Optional[float]:
+    """统一分红入口：本地缓存(4~8月14天/其余30天) -> Baostock -> 东财兜底。"""
+    norm = normalize_ashare_code(code)
+    cache_path = (_resolve_ve_data_root() / "topdown" / "dividend_cache" / f"{norm}.json") if norm else None
+    if use_cache and cache_path is not None:
+        cached = _read_disk_cache(cache_path, _dividend_cache_ttl_sec())
+        if isinstance(cached, (int, float)):
+            return float(cached)
+
     div = fetch_baostock_dividend_history(code, years=years)
-    if div is not None:
-        return div
-    return fetch_eastmoney_dividend_history(code, years=years)
+    if div is None:
+        div = fetch_eastmoney_dividend_history(code, years=years)
+    if div is not None and use_cache and cache_path is not None:
+        _write_disk_cache(cache_path, norm, div)
+    return div
 
 
 def fetch_eastmoney_upcoming_unlocks(
