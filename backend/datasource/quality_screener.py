@@ -28,16 +28,27 @@ from datasource.valuation_engine import (
     fetch_financial_reports,
 )
 
-QUALITY_SYSTEM_PROMPT = """你是A股买方基本面与商业模式研究员。
-针对已经通过定量指标（高ROE、利润正增长、低负债）初筛出的“好公司候选”，结合近期公告与新闻，重点核验其增长含金量与护城河。
-必须严格输出 JSON 对象：
+QUALITY_SYSTEM_PROMPT = """你是A股买方投研助手。遵循“第一性原理：支撑股价的唯一核心是【未来1~2个季度基本面是否持续变好】+【大资金定价共识形成的合力区域】”。
+针对通过定量初筛的“好公司候选”，结合其财报指标（重点看真实年化ROE actual_roe_pct、净利同比、负债率、流动性与赔率）、近期公告与中文新闻，做买方排雷与定级：
+
+【四档定级与强制否决规则】
+1. 核心优质：主业壁垒深厚、现金流扎实、真实年化ROE高、未来1~2季度预期差仍在向上扩散、无重大治理或减持压制，且大资金流动性承接良好。
+2. 周期干扰：主业确实优秀，但利润中有较大比例受参股投资收益/大宗商品周期波动（如碳酸锂/运价等）干扰，或刚经历高位宽幅换手/定增解禁需等消化。
+3. 观察等待：质地尚可但当前估值赔率偏低、增速放缓，或处于缺乏新催化的盘整期，暂不急于左侧网格。
+4. 淘汰（命中任一条必须直接判为淘汰，不得折中）：
+   - 老业务/老产品自然衰减且缺乏明确新爆款或新产能接力（如缺少新产品周期的老游戏公司）；
+   - 真实年化ROE偏低（actual_roe_pct < 10%），或纯靠题材脉冲、游资接力、无大资金长线合力；
+   - 存在历史治理瑕疵/商誉或应收账款风险、非经常性损益掩盖主业下滑、单季盈利环比失速；
+   - 存在大股东明显减持压制、或受集采/地产链/关税等未出清逆风持续挤压。
+
+必须严格输出 JSON 对象（不要输出 markdown 或多余解释）：
 {
   "items": [
     {
       "code": "股票代码（与输入一致，如 sh603871）",
-      "quality_tier": "核心优质 | 周期干扰 | 伪增长",
-      "moat_logic": "一句话说明核心商业壁垒/竞争优势",
-      "profit_purity": "一句话拆出核心主业现金流增长 vs 参股投资收益/周期波动/一次性收益"
+      "quality_tier": "核心优质 | 周期干扰 | 观察等待 | 淘汰",
+      "moat_logic": "一句话点出核心壁垒或淘汰的决定性硬伤（买方视角，简洁犀利）",
+      "profit_purity": "一句话拆出核心主业现金流增长 vs 投资收益/周期波动/一次性收益/减持风险"
     }
   ]
 }"""
@@ -206,7 +217,7 @@ def compute_screener_intersection(data_root: Optional[Path]) -> Dict[str, Any]:
             continue
         v = v_map.get(code)
         # 第三层 AI 复核淘汰：剔除“伪增长”及“边际恶化”标的，确保交集高纯度
-        if q.get("quality_tier") == "伪增长":
+        if q.get("quality_tier") in ("淘汰", "伪增长"):
             continue
         if v and v.get("outlook") == "边际恶化":
             continue
@@ -469,7 +480,7 @@ def run_quality_screener(
                 pass
             news_snips = []
             try:
-                news_snips = search_global_news(f"{it['name']} {it['industry']} business moat", theme=GlobalTheme.AI_RACE, max_results=2)
+                news_snips = search_global_news(f"{it['name']} 业绩 预期差 减持 风险", theme=GlobalTheme.AI_RACE, max_results=3)
             except Exception:
                 pass
             ctx_list.append(
@@ -477,12 +488,21 @@ def run_quality_screener(
                     "code": it["code"],
                     "name": it["name"],
                     "industry": it["industry"],
+                    "price": it.get("price"),
+                    "floor_price": it.get("floor_price"),
+                    "mid_price": it.get("mid_price"),
+                    "odds": it.get("odds"),
+                    "odds_tier": it.get("odds_tier"),
+                    "avg_amount_20d_yi": it.get("avg_amount_20d_yi"),
+                    "vol_ratio_5_20": it.get("vol_ratio_5_20"),
                     "implied_roe_pct": it["implied_roe_pct"],
+                    "actual_roe_pct": it.get("actual_roe_pct"),
                     "yoy_profit_growth_pct": it["yoy_profit_growth_pct"],
                     "debt_ratio": it["debt_ratio"],
                     "pe_ttm": it["pe_ttm"],
+                    "pb": it.get("pb"),
                     "recent_notices": notices,
-                    "news_snippets": [s[:160] for s in news_snips[:2]],
+                    "news_snippets": [s[:200] for s in news_snips[:3]],
                 }
             )
         try:

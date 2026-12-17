@@ -570,8 +570,8 @@
       document.getElementById("qualityList").innerHTML = qlItems.length ? qlItems.map(q => {
         const qBadge = q.quality_tier === '核心优质'
           ? '<span class="badge badge-green">🌟 核心优质</span>'
-          : (q.quality_tier === '伪增长'
-            ? '<span class="badge badge-red">伪增长</span>'
+          : ((q.quality_tier === '淘汰' || q.quality_tier === '伪增长')
+            ? `<span class="badge badge-red">${q.quality_tier}</span>`
             : (q.quality_tier ? `<span class="badge badge-amber">${q.quality_tier}</span>` : ''));
         const oddsTxt = q.odds != null ? `赔率 ${q.odds}:1` : (q.odds_label || '-');
         return `

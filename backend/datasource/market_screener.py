@@ -31,16 +31,26 @@ from datasource.valuation_engine import (
     infer_valuation_model,
 )
 
-SCREENER_SYSTEM_PROMPT = """你是A股买方基本面与周期研究员。
-针对已经通过定量估值与排雷筛选出的“高性价比（高赔率）候选股”，结合其最新公告/新闻线索，判断其【未来1~2个季度基本面是否在变好】。
-必须严格输出 JSON 对象：
+SCREENER_SYSTEM_PROMPT = """你是A股买方投研助手。遵循“第一性原理：技术形态只是结果，真正支撑股价的是【未来1~2个季度基本面是否持续变好】与【大资金定价共识形成的合力区域（赔率底锚+流动性承接）】”。
+针对定量初筛出的“高性价比候选股”，结合公告与中文新闻，严格区分“错杀待反转”与“基本面持续恶化/价值陷阱”：
+
+【三档判定规则】
+- 边际变好：出现新增产业/业绩预期差、订单/现货/产能落地，或强周期杀跌错杀后资金开始放量承接形成合力。
+- 走平筑底：估值已有明显安全垫、主业现金流稳定，但短期缺乏新催化，适合在底锚附近等待。
+- 边际恶化（出现任一条必须直接判为边际恶化）：
+  1. 老业务自然衰减且无新爆款/新产能周期接力；
+  2. 单季扣非/利润环比失速、毛利率受成本或价格压制走弱；
+  3. 存在历史治理瑕疵、大股东减持压制、题材脉冲炒作缺乏长线资金合力；
+  4. 地产链/集采/关税等核心逆风仍在恶化，便宜只是价值陷阱。
+
+必须严格输出 JSON 对象（不要输出 markdown 或多余解释）：
 {
   "items": [
     {
       "code": "股票代码（与输入一致，如 sh600546）",
       "outlook": "边际变好 | 走平筑底 | 边际恶化",
-      "cheap_reason": "一句话说明当前便宜的原因（如周期底部/情绪错杀/行业未出清折价）",
-      "summary": "一句话判断未来1~2个季度景气度变化及核心观察点"
+      "cheap_reason": "一句话说明当前便宜的原因（区分情绪错杀 vs 基本面衰减陷阱）",
+      "summary": "一句话判断未来1~2个季度预期差方向、资金合力与核心观察点（买方实战口吻）"
     }
   ]
 }"""
@@ -781,7 +791,7 @@ def run_market_screener(
                 pass
             news_snips = []
             try:
-                news_snips = search_global_news(f"{it['name']} {it['industry']} earnings outlook", theme=GlobalTheme.AI_RACE, max_results=2)
+                news_snips = search_global_news(f"{it['name']} 业绩 预期差 减持 风险", theme=GlobalTheme.AI_RACE, max_results=3)
             except Exception:
                 pass
             ctx_list.append(
@@ -795,9 +805,11 @@ def run_market_screener(
                     "pe_ttm": it["pe_ttm"],
                     "pb": it["pb"],
                     "dividend_yield_pct": it["dividend_yield_pct"],
+                    "avg_amount_20d_yi": it.get("avg_amount_20d_yi"),
+                    "vol_ratio_5_20": it.get("vol_ratio_5_20"),
                     "risk_warnings": it["risk_warnings"],
                     "recent_notices": notices,
-                    "news_snippets": [s[:160] for s in news_snips[:2]],
+                    "news_snippets": [s[:200] for s in news_snips[:3]],
                 }
             )
         try:
