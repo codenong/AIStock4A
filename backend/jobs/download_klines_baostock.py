@@ -74,6 +74,27 @@ def _save_cached_kline(path: Path, code: str, bars: List[list]) -> None:
     tmp.replace(path)
 
 
+
+def _load_blacklist(path: Path) -> Dict[str, Dict[str, str]]:
+    if not path.exists():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_blacklist(path: Path, bl: Dict[str, Dict[str, str]]) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(bl, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(path)
+    except Exception:
+        pass
+
+
 def _merge_bars(old_bars: List[list], new_bars: List[list], max_bars: int = 800) -> List[list]:
     by_dt: Dict[str, list] = {}
     for b in old_bars:
@@ -132,7 +153,10 @@ def download_all_klines(
     end_str = end_dt.strftime("%Y-%m-%d")
     full_start_str = (end_dt - timedelta(days=max(120, int(days * 1.65)))).strftime("%Y-%m-%d")
 
-    stats = {"total": len(targets), "downloaded": 0, "skipped": 0, "failed": 0}
+    blacklist_path = root / "topdown" / "kline_blacklist.json"
+    blacklist = _load_blacklist(blacklist_path)
+    bl_dirty = False
+    stats = {"total": len(targets), "downloaded": 0, "skipped": 0, "blacklisted": 0, "failed": 0}
     try:
         for idx, item in enumerate(targets, start=1):
             code = item["code"]
@@ -143,6 +167,11 @@ def download_all_klines(
             out_path = cache_dir / f"{code}.json"
             cached = _read_cached_kline(out_path)
             stock_name = item.get("name", "")
+            if not force and code in blacklist:
+                stats["blacklisted"] += 1
+                if verbose:
+                    print(f"[kline] [{idx}/{len(targets)}] {code} {stock_name} SKIP (blacklist: {blacklist[code].get('reason', 'delisted')})", flush=True)
+                continue
             if cached and not force:
                 age_h = (time.time() - float(cached.get("updated_ts") or 0.0)) / 3600.0
                 if age_h < min_age_hours and len(cached.get("bars") or []) >= min(days, 200):
@@ -210,8 +239,17 @@ def download_all_klines(
                         print(f"[kline] [{idx}/{len(targets)}] {code} {stock_name} OK ({mode}, +{len(new_bars)} -> {len(merged)} bars, last={merged[-1][0]}, {item_sec}s)", flush=True)
                 else:
                     stats["failed"] += 1
+                    # 全量拉取（无历史缓存）仍无任何K线，说明已退市或长期停牌，自动加入黑名单
+                    if not old_bars and code not in blacklist:
+                        blacklist[code] = {
+                            "name": stock_name,
+                            "reason": "no_kline_3y_delisted",
+                            "added_date": end_str,
+                        }
+                        bl_dirty = True
                     if verbose:
-                        print(f"[kline] [{idx}/{len(targets)}] {code} {stock_name} FAIL (无K线数据/可能已退市或停牌, {start_str}~{end_str}, {item_sec}s)", flush=True)
+                        tag = " -> 已入黑名单" if (not old_bars and code in blacklist) else ""
+                        print(f"[kline] [{idx}/{len(targets)}] {code} {stock_name} FAIL (无K线数据/可能已退市或停牌, {start_str}~{end_str}, {item_sec}s){tag}", flush=True)
             except Exception as exc:
                 stats["failed"] += 1
                 print(f"[WARN] {code} 下载失败: {exc}", file=sys.stderr, flush=True)
@@ -228,6 +266,8 @@ def download_all_klines(
     except KeyboardInterrupt:
         print(f"\n[kline] 收到中断信号，已保存 {stats['downloaded']} 只（下次运行自动断点续传）", flush=True)
     finally:
+        if bl_dirty:
+            _save_blacklist(blacklist_path, blacklist)
         try:
             bs.logout()
         except Exception:
