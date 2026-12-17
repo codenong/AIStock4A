@@ -97,6 +97,7 @@ def download_all_klines(
     skip_financials: bool = True,
     pause_sec: float = 0.02,
     progress_every: int = 50,
+    verbose: bool = True,
 ) -> Dict[str, int]:
     root = data_root or _resolve_data_root()
     cache_dir = root / "topdown" / "kline_cache"
@@ -141,10 +142,13 @@ def download_all_klines(
                 continue
             out_path = cache_dir / f"{code}.json"
             cached = _read_cached_kline(out_path)
+            stock_name = item.get("name", "")
             if cached and not force:
                 age_h = (time.time() - float(cached.get("updated_ts") or 0.0)) / 3600.0
                 if age_h < min_age_hours and len(cached.get("bars") or []) >= min(days, 200):
                     stats["skipped"] += 1
+                    if verbose:
+                        print(f"[kline] [{idx}/{len(targets)}] {code} {stock_name} SKIP (cached {len(cached.get('bars') or [])} bars, last={cached.get('updated_date', '-')})", flush=True)
                     continue
 
             # 增量起点：若已有足够历史 bar，则从最后一条日期往前重叠 5 天补齐
@@ -159,6 +163,7 @@ def download_all_klines(
                 except Exception:
                     start_str = full_start_str
 
+            item_t0 = time.monotonic()
             try:
                 rs = bs.query_history_k_data_plus(
                     bs_code,
@@ -170,6 +175,8 @@ def download_all_klines(
                 )
                 if getattr(rs, "error_code", "") != "0":
                     stats["failed"] += 1
+                    if verbose:
+                        print(f"[kline] [{idx}/{len(targets)}] {code} {stock_name} FAIL (error_code={getattr(rs, 'error_code', '')} {getattr(rs, 'error_msg', '')})", flush=True)
                     continue
                 new_bars: List[list] = []
                 while rs.next():
@@ -194,11 +201,17 @@ def download_all_klines(
                     except Exception:
                         continue
                 merged = _merge_bars(old_bars, new_bars, max_bars=max(days + 50, 800))
+                item_sec = round(time.monotonic() - item_t0, 2)
                 if merged:
                     _save_cached_kline(out_path, code, merged)
                     stats["downloaded"] += 1
+                    if verbose:
+                        mode = "INC" if old_bars else "FULL"
+                        print(f"[kline] [{idx}/{len(targets)}] {code} {stock_name} OK ({mode}, +{len(new_bars)} -> {len(merged)} bars, last={merged[-1][0]}, {item_sec}s)", flush=True)
                 else:
                     stats["failed"] += 1
+                    if verbose:
+                        print(f"[kline] [{idx}/{len(targets)}] {code} {stock_name} FAIL (无K线数据/可能已退市或停牌, {start_str}~{end_str}, {item_sec}s)", flush=True)
             except Exception as exc:
                 stats["failed"] += 1
                 print(f"[WARN] {code} 下载失败: {exc}", file=sys.stderr, flush=True)
@@ -233,6 +246,7 @@ def main() -> int:
     parser.add_argument("--codes", default="", help="Comma-separated codes filter (e.g. sh600546,sh603871)")
     parser.add_argument("--include-financials", action="store_true", help="Also download banks/financials/insurance")
     parser.add_argument("--pause", type=float, default=0.02, help="Pause seconds between stocks")
+    parser.add_argument("--quiet", action="store_true", help="Only print summary every 50 stocks")
     args = parser.parse_args()
 
     codes_list = [x.strip() for x in args.codes.split(",") if x.strip()] if args.codes else None
@@ -246,6 +260,7 @@ def main() -> int:
         codes_filter=codes_list,
         skip_financials=not args.include_financials,
         pause_sec=args.pause,
+        verbose=not args.quiet,
     )
     print(f"[kline] 完成: {json.dumps(stats, ensure_ascii=False)}")
     return 0
