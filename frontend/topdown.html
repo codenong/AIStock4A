@@ -547,14 +547,15 @@
           ? '<span class="badge badge-green">🌟 核心优质</span>'
           : (x.quality_tier ? `<span class="badge badge-amber">${x.quality_tier}</span>` : '');
         const matchBadge = `<span class="badge badge-blue">${x.match_type || '双优交集'}</span>`;
+        const decelBadge = x.growth_decelerating ? `<span class="badge badge-amber" title="${x.growth_decel_note || '最新期利润同比增速较上期明显回落'}">⚠️ 增速降档</span>` : '';
         const oddsTxt = x.odds != null ? `赔率 ${x.odds}:1` : (x.odds_label || x.odds_tier || '');
         return `
           <div class="item-card open" style="border-color: rgba(16, 185, 129, 0.45);">
             <div class="item-head">
               <span class="item-title">${x.name} (${x.code}) <span style="font-size:12px;color:var(--muted);font-weight:400;">· ${x.industry || '-'}</span></span>
-              <div>${matchBadge} ${qBadge} <span class="badge badge-green">${oddsTxt}</span></div>
+              <div>${matchBadge} ${qBadge} ${decelBadge} <span class="badge badge-green">${oddsTxt}</span></div>
             </div>
-            <div class="item-meta">现价 ${x.price ?? '-'} · ROE ${x.implied_roe_pct ?? '-'}% · 净利同比 ${x.yoy_profit_growth_pct != null ? x.yoy_profit_growth_pct + '%' : '-'} · 负债率 ${x.debt_ratio != null ? x.debt_ratio + '%' : '-'} · 20日均额 ${x.avg_amount_20d_yi ?? '-'}亿</div>
+            <div class="item-meta">现价 ${x.price ?? '-'} · ROE ${x.actual_roe_pct ?? x.implied_roe_pct ?? '-'}% · 净利同比 ${x.yoy_profit_growth_pct != null ? x.yoy_profit_growth_pct + '%' : '-'}${x.growth_decel_note ? ' · <span style="color:#fcd34d;">' + x.growth_decel_note + '</span>' : ''} · 负债率 ${x.debt_ratio != null ? x.debt_ratio + '%' : '-'} · 20日均额 ${x.avg_amount_20d_yi ?? '-'}亿</div>
             ${x.grid_note ? `<div class="item-meta" style="color:#86efac;">${x.grid_note}</div>` : ''}
             ${(x.moat_logic || x.profit_purity) ? `<div class="item-meta" style="color:#cbd5e1;">${x.moat_logic ? '壁垒: ' + x.moat_logic : ''}${x.moat_logic && x.profit_purity ? ' ｜ ' : ''}${x.profit_purity ? '盈利纯度: ' + x.profit_purity : ''}</div>` : ''}
           </div>
@@ -573,14 +574,15 @@
           : ((q.quality_tier === '淘汰' || q.quality_tier === '伪增长')
             ? `<span class="badge badge-red">${q.quality_tier}</span>`
             : (q.quality_tier ? `<span class="badge badge-amber">${q.quality_tier}</span>` : ''));
+        const qDecelBadge = q.growth_decelerating ? `<span class="badge badge-amber" title="${q.growth_decel_note || '最新期利润同比增速较上期明显回落'}">⚠️ 增速降档</span>` : '';
         const oddsTxt = q.odds != null ? `赔率 ${q.odds}:1` : (q.odds_label || '-');
         return `
           <div class="item-card open">
             <div class="item-head">
               <span class="item-title">${q.name} (${q.code}) <span style="font-size:12px;color:var(--muted);font-weight:400;">· ${q.industry || '-'}</span></span>
-              <div>${qBadge} <span class="badge badge-blue">质量分 ${q.quality_score ?? '-'}</span> <span class="badge badge-amber">${oddsTxt}</span></div>
+              <div>${qBadge} ${qDecelBadge} <span class="badge badge-blue">质量分 ${q.quality_score ?? '-'}</span> <span class="badge badge-amber">${oddsTxt}</span></div>
             </div>
-            <div class="item-meta">现价 ${q.price ?? '-'} · 隐含ROE ${q.implied_roe_pct ?? '-'}% · 净利同比 ${q.yoy_profit_growth_pct != null ? q.yoy_profit_growth_pct + '%' : '-'} · 负债率 ${q.debt_ratio != null ? q.debt_ratio + '%' : '-'} · PE ${q.pe_ttm ?? '-'}x · PB ${q.pb ?? '-'}x · 20日均额 ${q.avg_amount_20d_yi ?? '-'}亿</div>
+            <div class="item-meta">现价 ${q.price ?? '-'} · ROE ${q.actual_roe_pct ?? q.implied_roe_pct ?? '-'}% · 净利同比 ${q.yoy_profit_growth_pct != null ? q.yoy_profit_growth_pct + '%' : '-'}${q.growth_decel_note ? ' · <span style="color:#fcd34d;">' + q.growth_decel_note + '</span>' : ''} · 负债率 ${q.debt_ratio != null ? q.debt_ratio + '%' : '-'} · PE ${q.pe_ttm ?? '-'}x · PB ${q.pb ?? '-'}x · 20日均额 ${q.avg_amount_20d_yi ?? '-'}亿</div>
             ${(q.moat_logic || q.profit_purity) ? `<div class="item-meta" style="color:#cbd5e1;">${q.moat_logic ? '壁垒: ' + q.moat_logic : ''}${q.moat_logic && q.profit_purity ? ' ｜ ' : ''}${q.profit_purity ? '盈利纯度: ' + q.profit_purity : ''}</div>` : ''}
           </div>
         `;

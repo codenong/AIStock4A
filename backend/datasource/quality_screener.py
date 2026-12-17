@@ -188,6 +188,71 @@ def _annualize_roe_pct(roe_pct: Optional[float], report_date: str) -> Optional[f
     return round(r, 2)
 
 
+
+
+def _report_period_label(report_date: str) -> str:
+    rd = str(report_date or "")
+    if rd.endswith("-03-31"):
+        return f"{rd[:4]}一季报"
+    if rd.endswith("-06-30"):
+        return f"{rd[:4]}中报"
+    if rd.endswith("-09-30"):
+        return f"{rd[:4]}三季报"
+    if rd.endswith("-12-31"):
+        return f"{rd[:4]}年报"
+    return rd[:10]
+
+
+def _yoy_for_report_date(reports: List[Dict[str, Any]], target_date: str) -> Optional[float]:
+    if not reports or len(target_date) < 10:
+        return None
+    cur_rep = None
+    for r in reports:
+        if str(r.get("report_date") or "")[:10] == target_date:
+            cur_rep = r
+            break
+    if cur_rep is None:
+        return None
+    cur_np = cur_rep.get("deduct_net_profit") if cur_rep.get("deduct_net_profit") is not None else cur_rep.get("net_profit")
+    if cur_np is None:
+        return None
+    try:
+        prev_date = f"{int(target_date[:4]) - 1}{target_date[4:10]}"
+    except Exception:
+        return None
+    for r in reports:
+        if str(r.get("report_date") or "")[:10] == prev_date:
+            prev_np = r.get("deduct_net_profit") if r.get("deduct_net_profit") is not None else r.get("net_profit")
+            if prev_np is None or float(prev_np) <= 0:
+                return None
+            return round((float(cur_np) - float(prev_np)) / float(prev_np) * 100.0, 2)
+    return None
+
+
+def _detect_growth_deceleration(reports: List[Dict[str, Any]]) -> tuple[bool, str, Optional[float]]:
+    """
+    对比最新报告期与上一报告期的累计利润同比增速，识别正增长但明显降档的情况
+    （如 H1 +20.7% -> Q3 +10.2%，降幅 >= 8 个百分点，或降幅 >= 5 个百分点且低于上期 70%）。
+    """
+    if not reports or len(reports) < 3:
+        return False, "", None
+    cur_date = str(reports[0].get("report_date") or "")[:10]
+    prev_date = str(reports[1].get("report_date") or "")[:10]
+    if not cur_date or not prev_date:
+        return False, "", None
+    yoy_now = _yoy_for_report_date(reports, cur_date)
+    yoy_prev = _yoy_for_report_date(reports, prev_date)
+    if yoy_now is None or yoy_prev is None or yoy_prev <= 0:
+        return False, "", yoy_prev
+    drop = yoy_prev - yoy_now
+    if drop >= 8.0 or (drop >= 5.0 and yoy_now < yoy_prev * 0.7):
+        cur_lbl = _report_period_label(cur_date)
+        prev_lbl = _report_period_label(prev_date)
+        note = f"增速降档({prev_lbl} {yoy_prev:+.1f}% → {cur_lbl} {yoy_now:+.1f}%)"
+        return True, note, yoy_prev
+    return False, "", yoy_prev
+
+
 def compute_screener_intersection(data_root: Optional[Path]) -> Dict[str, Any]:
     """
     交叉好公司池（quality_screener.json）与性价比池（market_screener.json），
@@ -259,6 +324,8 @@ def compute_screener_intersection(data_root: Optional[Path]) -> Dict[str, Any]:
                 "implied_roe_pct": q.get("implied_roe_pct"),
                 "actual_roe_pct": q.get("actual_roe_pct"),
                 "yoy_profit_growth_pct": q.get("yoy_profit_growth_pct"),
+                "growth_decelerating": bool(q.get("growth_decelerating")),
+                "growth_decel_note": q.get("growth_decel_note") or "",
                 "debt_ratio": q.get("debt_ratio"),
                 "quality_score": q.get("quality_score"),
                 "quality_tier": q.get("quality_tier") or "",
@@ -276,6 +343,7 @@ def compute_screener_intersection(data_root: Optional[Path]) -> Dict[str, Any]:
         key=lambda x: (
             x.get("quality_tier") == "核心优质",
             x["in_both_pools"],
+            not bool(x.get("growth_decelerating")),
             float(x.get("quality_score") or 0.0),
         ),
         reverse=True,
@@ -360,6 +428,9 @@ def run_quality_screener(
             if actual_roe is not None and actual_roe < min_actual_roe_pct:
                 stats["low_roe"] = stats.get("low_roe", 0) + 1
                 continue
+            is_decel, decel_note, prev_yoy_pct = _detect_growth_deceleration(reports)
+            if is_decel:
+                stats["growth_decel"] = stats.get("growth_decel", 0) + 1
 
             if evaluator_fn is None:
                 cand_snap = {
@@ -437,6 +508,9 @@ def run_quality_screener(
                     "implied_roe_pct": roe_v,
                     "actual_roe_pct": actual_roe,
                     "yoy_profit_growth_pct": yoy_pct,
+                    "prev_yoy_profit_growth_pct": prev_yoy_pct,
+                    "growth_decelerating": is_decel,
+                    "growth_decel_note": decel_note,
                     "debt_ratio": debt_ratio,
                     "quality_score": q_score,
                     "quality_tier": "",
@@ -504,6 +578,7 @@ def run_quality_screener(
                     "implied_roe_pct": it["implied_roe_pct"],
                     "actual_roe_pct": it.get("actual_roe_pct"),
                     "yoy_profit_growth_pct": it["yoy_profit_growth_pct"],
+                    "growth_decel_note": it.get("growth_decel_note") or "",
                     "debt_ratio": it["debt_ratio"],
                     "pe_ttm": it["pe_ttm"],
                     "pb": it.get("pb"),
