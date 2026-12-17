@@ -29,6 +29,7 @@ from datasource.valuation_engine import (
 )
 from engines.regime_gate import RegimeGateEngine
 from jobs import hourly_macro_watch, topdown_daily, valuation_daily
+from jobs.download_klines_baostock import download_all_klines
 
 router = APIRouter(prefix="/api/topdown", tags=["topdown"])
 
@@ -292,7 +293,14 @@ def _daily_screener_worker() -> None:
         time.sleep(wait_sec)
         root = _resolve_data_root()
         max_c = get_screener_max_candidates()
-        print(f"[daily-screener] {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} 开始执行全市场性价比+好公司双池扫描 (max_candidates={max_c})...", file=sys.stderr, flush=True)
+        print(f"[daily-screener] {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} 开始执行每日盘后 K线增量同步 + 双池扫描 + 交集复核 (max_candidates={max_c})...", file=sys.stderr, flush=True)
+        sync_enabled = os.getenv("DAILY_KLINE_SYNC_ENABLED", "1").strip().lower() not in ("0", "false", "no")
+        if sync_enabled:
+            try:
+                k_stats = download_all_klines(data_root=root, days=750, min_age_hours=16.0, verbose=False)
+                print(f"[daily-screener] K线增量同步完成: {k_stats}", file=sys.stderr, flush=True)
+            except Exception as exc:
+                print(f"[WARN] 定时 K线增量同步异常(不阻塞后续扫盘): {exc}", file=sys.stderr, flush=True)
         try:
             v_res = run_market_screener(data_root=root, max_candidates=max_c, use_llm=False, force_refresh=True)
             print(f"[daily-screener] 性价比扫雷完成: 合格 {v_res.get('qualified_count', 0)} 只 -> Top {len(v_res.get('items', []))} 只", file=sys.stderr, flush=True)
