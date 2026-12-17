@@ -9,6 +9,7 @@ Stage 43: 独立大资金赔率估值引擎 (Institutional Valuation & Odds Engi
 from __future__ import annotations
 
 import json
+import os
 import math
 import threading
 import time
@@ -757,6 +758,25 @@ def fetch_baostock_financial_reports(code: str, page_size: int = 8) -> List[Dict
 
 
 
+
+def load_cached_kline(code: str, lookback: int = 750) -> List[list]:
+    """优先读取本地离线下载的 Baostock K 线缓存 (data/topdown/kline_cache/<code>.json)。"""
+    norm = normalize_ashare_code(code)
+    if not norm:
+        return []
+    env_dir = os.getenv("ASTOCK_DATA_DIR", "").strip()
+    root = Path(env_dir) if env_dir else (Path(__file__).resolve().parents[1] / "data")
+    p = root / "topdown" / "kline_cache" / f"{norm}.json"
+    if not p.exists():
+        return []
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        bars = data.get("bars") or []
+        return bars[-lookback:] if isinstance(bars, list) else []
+    except Exception:
+        return []
+
+
 def fetch_baostock_kline(code: str, lookback: int = 750) -> List[list]:
     """备用 K 线源：使用已登录的 Baostock 会话拉取前复权日线 [date, open, close, high, low, volume(手), amount(元)]。"""
     global _BS_LOGGED_IN
@@ -1111,7 +1131,9 @@ def evaluate_stock_valuation(
     if len(close_list) < 60:
         kf = kline_fetcher or fetch_ashare_kline_tencent
         try:
-            bars = kf(norm, 750) or []
+            bars = load_cached_kline(norm, 750) if kline_fetcher is None else []
+            if not bars:
+                bars = kf(norm, 750) or []
             if not bars and kline_fetcher is None:
                 bars = fetch_baostock_kline(norm, 750) or []
             fetched = [float(b[2]) for b in bars if len(b) >= 3 and float(b[2] or 0) > 0]

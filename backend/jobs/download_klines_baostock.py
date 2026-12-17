@@ -1,0 +1,255 @@
+"""
+Stage 80: 全市场 A 股日线 K 线离线下载与增量更新脚本 (Baostock 零反爬版)
+特性：
+- 复用 data/topdown/universe_cache.json（缺失时自动调 Baostock 1 次拉取）
+- 按股票落盘到 data/topdown/kline_cache/<code>.json（支持断点续传、Ctrl+C 不丢数据）
+- 增量更新：已有缓存且未过期时自动跳过；过期的仅补拉最近缺失交易日并去重合并
+- 温和单线程 TCP 长连接（Baostock SDK 要求单线程），无网页反爬风险
+
+用法：
+  # 下载全市场近 750 个交易日（约 3 年）前复权日线
+  PYTHONPATH=backend .venv/bin/python -m jobs.download_klines_baostock --days 750
+
+  # 先测试前 20 只
+  PYTHONPATH=backend .venv/bin/python -m jobs.download_klines_baostock --limit 20
+
+  # 仅更新指定股票
+  PYTHONPATH=backend .venv/bin/python -m jobs.download_klines_baostock --codes sh600546,sh603871 --force
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Dict, List, Optional
+
+from datasource.env_loader import load_dotenv_safe
+from datasource.global_market_fetcher import normalize_ashare_code
+from datasource.market_screener import _is_excluded_financial, fetch_universe_via_baostock
+
+BACKEND_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _resolve_data_root() -> Path:
+    env_dir = os.getenv("ASTOCK_DATA_DIR", "").strip()
+    return Path(env_dir) if env_dir else (BACKEND_ROOT / "data")
+
+
+def _to_bs_code(code: str) -> Optional[str]:
+    norm = normalize_ashare_code(code)
+    if not norm or len(norm) != 8:
+        return None
+    return f"{norm[:2]}.{norm[2:]}"
+
+
+def _read_cached_kline(path: Path) -> Optional[Dict]:
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("bars"), list):
+            return data
+    except Exception:
+        return None
+    return None
+
+
+def _save_cached_kline(path: Path, code: str, bars: List[list]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    last_date = str(bars[-1][0]) if bars else ""
+    payload = {
+        "code": code,
+        "updated_ts": time.time(),
+        "updated_date": last_date,
+        "count": len(bars),
+        "bars": bars,
+    }
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _merge_bars(old_bars: List[list], new_bars: List[list], max_bars: int = 800) -> List[list]:
+    by_dt: Dict[str, list] = {}
+    for b in old_bars:
+        if isinstance(b, list) and len(b) >= 6 and b[0]:
+            by_dt[str(b[0])] = b
+    for b in new_bars:
+        if isinstance(b, list) and len(b) >= 6 and b[0]:
+            by_dt[str(b[0])] = b
+    merged = [by_dt[k] for k in sorted(by_dt.keys())]
+    return merged[-max_bars:]
+
+
+def download_all_klines(
+    *,
+    data_root: Optional[Path] = None,
+    days: int = 750,
+    min_age_hours: float = 16.0,
+    force: bool = False,
+    limit: int = 0,
+    codes_filter: Optional[List[str]] = None,
+    skip_financials: bool = True,
+    pause_sec: float = 0.02,
+    progress_every: int = 50,
+) -> Dict[str, int]:
+    root = data_root or _resolve_data_root()
+    cache_dir = root / "topdown" / "kline_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+
+    if codes_filter:
+        targets = []
+        for raw_c in codes_filter:
+            nc = normalize_ashare_code(raw_c)
+            if nc:
+                targets.append({"code": nc, "name": "", "industry": ""})
+    else:
+        universe = fetch_universe_via_baostock(data_root=root)
+        if not universe:
+            raise RuntimeError("未能获取全市场代码表，请确认 baostock 可正常登录")
+        targets = [
+            u
+            for u in universe
+            if not (skip_financials and _is_excluded_financial(u.get("name", ""), u.get("industry", "")))
+        ]
+    if limit > 0:
+        targets = targets[:limit]
+
+    import baostock as bs  # type: ignore
+
+    lg = bs.login()
+    if getattr(lg, "error_code", "1") != "0":
+        raise RuntimeError(f"Baostock 登录失败: {getattr(lg, 'error_msg', '')}")
+
+    t0 = time.monotonic()
+    end_dt = datetime.now(timezone.utc)
+    end_str = end_dt.strftime("%Y-%m-%d")
+    full_start_str = (end_dt - timedelta(days=max(120, int(days * 1.65)))).strftime("%Y-%m-%d")
+
+    stats = {"total": len(targets), "downloaded": 0, "skipped": 0, "failed": 0}
+    try:
+        for idx, item in enumerate(targets, start=1):
+            code = item["code"]
+            bs_code = _to_bs_code(code)
+            if not bs_code:
+                stats["skipped"] += 1
+                continue
+            out_path = cache_dir / f"{code}.json"
+            cached = _read_cached_kline(out_path)
+            if cached and not force:
+                age_h = (time.time() - float(cached.get("updated_ts") or 0.0)) / 3600.0
+                if age_h < min_age_hours and len(cached.get("bars") or []) >= min(days, 200):
+                    stats["skipped"] += 1
+                    continue
+
+            # 增量起点：若已有足够历史 bar，则从最后一条日期往前重叠 5 天补齐
+            start_str = full_start_str
+            old_bars: List[list] = []
+            if cached and not force and len(cached.get("bars") or []) >= 60:
+                old_bars = cached["bars"]
+                last_dt_str = str(old_bars[-1][0])[:10]
+                try:
+                    last_dt = datetime.strptime(last_dt_str, "%Y-%m-%d") - timedelta(days=5)
+                    start_str = last_dt.strftime("%Y-%m-%d")
+                except Exception:
+                    start_str = full_start_str
+
+            try:
+                rs = bs.query_history_k_data_plus(
+                    bs_code,
+                    "date,open,close,high,low,volume,amount",
+                    start_date=start_str,
+                    end_date=end_str,
+                    frequency="d",
+                    adjustflag="2",
+                )
+                if getattr(rs, "error_code", "") != "0":
+                    stats["failed"] += 1
+                    continue
+                new_bars: List[list] = []
+                while rs.next():
+                    row = rs.get_row_data()
+                    if len(row) < 7 or not row[0]:
+                        continue
+                    try:
+                        c = float(row[2]) if row[2] else 0.0
+                        if c <= 0:
+                            continue
+                        new_bars.append(
+                            [
+                                str(row[0]),
+                                float(row[1]) if row[1] else 0.0,
+                                c,
+                                float(row[3]) if row[3] else 0.0,
+                                float(row[4]) if row[4] else 0.0,
+                                (float(row[5]) if row[5] else 0.0) / 100.0,  # 手
+                                float(row[6]) if row[6] else 0.0,  # 元
+                            ]
+                        )
+                    except Exception:
+                        continue
+                merged = _merge_bars(old_bars, new_bars, max_bars=max(days + 50, 800))
+                if merged:
+                    _save_cached_kline(out_path, code, merged)
+                    stats["downloaded"] += 1
+                else:
+                    stats["failed"] += 1
+            except Exception as exc:
+                stats["failed"] += 1
+                print(f"[WARN] {code} 下载失败: {exc}", file=sys.stderr, flush=True)
+
+            if idx % progress_every == 0 or idx == len(targets):
+                elapsed = round(time.monotonic() - t0, 1)
+                print(
+                    f"[kline] {idx}/{len(targets)} | downloaded {stats['downloaded']} | "
+                    f"skipped {stats['skipped']} | failed {stats['failed']} | elapsed {elapsed}s",
+                    flush=True,
+                )
+            if pause_sec > 0:
+                time.sleep(pause_sec)
+    except KeyboardInterrupt:
+        print(f"\n[kline] 收到中断信号，已保存 {stats['downloaded']} 只（下次运行自动断点续传）", flush=True)
+    finally:
+        try:
+            bs.logout()
+        except Exception:
+            pass
+    return stats
+
+
+def main() -> int:
+    load_dotenv_safe()
+    parser = argparse.ArgumentParser(description="Download full A-share daily K-lines via Baostock (resumable & incremental)")
+    parser.add_argument("--data-root", default=None)
+    parser.add_argument("--days", type=int, default=750, help="History trading days to keep (default 750)")
+    parser.add_argument("--min-age-hours", type=float, default=16.0, help="Skip cached files newer than N hours")
+    parser.add_argument("--force", action="store_true", help="Re-download all even if cache is fresh")
+    parser.add_argument("--limit", type=int, default=0, help="Limit number of stocks (0 = all)")
+    parser.add_argument("--codes", default="", help="Comma-separated codes filter (e.g. sh600546,sh603871)")
+    parser.add_argument("--include-financials", action="store_true", help="Also download banks/financials/insurance")
+    parser.add_argument("--pause", type=float, default=0.02, help="Pause seconds between stocks")
+    args = parser.parse_args()
+
+    codes_list = [x.strip() for x in args.codes.split(",") if x.strip()] if args.codes else None
+    root = Path(args.data_root) if args.data_root else None
+    stats = download_all_klines(
+        data_root=root,
+        days=args.days,
+        min_age_hours=args.min_age_hours,
+        force=args.force,
+        limit=args.limit,
+        codes_filter=codes_list,
+        skip_financials=not args.include_financials,
+        pause_sec=args.pause,
+    )
+    print(f"[kline] 完成: {json.dumps(stats, ensure_ascii=False)}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
