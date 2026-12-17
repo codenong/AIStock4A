@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 from datasource.env_loader import load_dotenv_safe
+from datasource.job_run_logger import run_with_job_log
 from datasource.market_screener import get_screener_max_candidates, get_screener_top_llm
 from datasource.quality_screener import run_quality_screener
 
@@ -41,19 +42,25 @@ def main() -> int:
     args = parser.parse_args()
 
     root = Path(args.data_root) if args.data_root else _resolve_data_root()
-    res = run_quality_screener(
-        data_root=root,
-        min_mv_yi=args.min_mv,
-        min_amount_yi=args.min_amount,
-        min_roe_pct=args.min_roe,
-        min_yoy_growth_pct=args.min_yoy,
-        max_debt_ratio=args.max_debt,
-        max_candidates=args.max_candidates,
-        top_n=args.top_n,
-        top_llm=args.top_llm,
-        llm_only_intersection=not args.llm_all,
-        use_llm=bool(args.with_llm and not args.no_llm),
-        debug=args.debug,
+    res = run_with_job_log(
+        root,
+        "quality_job",
+        lambda: run_quality_screener(
+            data_root=root,
+            min_mv_yi=args.min_mv,
+            min_amount_yi=args.min_amount,
+            min_roe_pct=args.min_roe,
+            min_yoy_growth_pct=args.min_yoy,
+            max_debt_ratio=args.max_debt,
+            max_candidates=args.max_candidates,
+            top_n=args.top_n,
+            top_llm=args.top_llm,
+            llm_only_intersection=not args.llm_all,
+            use_llm=bool(args.with_llm and not args.no_llm),
+            debug=args.debug,
+        ),
+        trigger="cli",
+        summary_fn=lambda r: f"扫描 {r.get('scanned_total',0)} -> 初筛 {r.get('prefiltered_count',0)} -> 合格 {r.get('qualified_count',0)} -> Top {len(r.get('items',[]))}",
     )
     print(
         f"[quality] 扫描 {res['scanned_total']} 只 -> 初筛 {res['prefiltered_count']} 只 -> "

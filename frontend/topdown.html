@@ -184,6 +184,14 @@
       <div id="tierList"></div>
     </div>
 
+    <div class="panel">
+      <h2>
+        <span>⏱️ 后台任务运行状态 &amp; 最近 5 次日志（点击展开详情/报错）</span>
+        <span id="jobRunsCount" class="badge badge-blue">0</span>
+      </h2>
+      <div id="jobRunsList"></div>
+    </div>
+
     <div class="panel" style="border-color: rgba(16, 185, 129, 0.5);">
       <h2>
         <span>🎯 双优交集 · 重点观察（好公司 × 性价比 · 可左侧分批网格）<span id="interMeta" style="font-size:12px;color:var(--muted);font-weight:400;margin-left:8px;"></span></span>
@@ -538,6 +546,42 @@
       const totalWl = (byH.short||[]).length + (byH.mid||[]).length + (byH.long||[]).length;
       document.getElementById("wlCount").textContent = totalWl;
       renderTierList();
+
+      const jobRuns = data.job_runs || [];
+      document.getElementById("jobRunsCount").textContent = jobRuns.length;
+      const escHtml = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+      document.getElementById("jobRunsList").innerHTML = jobRuns.length ? jobRuns.map(j => {
+        const stBadge = j.latest_status === 'ok'
+          ? '<span class="badge badge-green">成功</span>'
+          : (j.latest_status === 'failed'
+            ? '<span class="badge badge-red">失败</span>'
+            : (j.latest_status === 'running'
+              ? '<span class="badge badge-amber">运行中</span>'
+              : '<span class="badge badge-blue">未运行</span>'));
+        const runRows = (j.runs || []).map(r => {
+          const rBadge = r.status === 'ok' ? '<span class="badge badge-green">OK</span>'
+            : (r.status === 'failed' ? '<span class="badge badge-red">FAIL</span>' : '<span class="badge badge-amber">RUN</span>');
+          const errBlock = r.error
+            ? `<pre style="margin:6px 0 0;padding:8px;background:#0f172a;border:1px solid rgba(239,68,68,.4);border-radius:4px;color:#fca5a5;font-size:11px;white-space:pre-wrap;overflow-x:auto;">${escHtml(r.error)}</pre>`
+            : '';
+          return `<div style="padding:6px 0;border-top:1px dashed var(--border);">
+            <div>${rBadge} <span style="color:var(--muted);">[${escHtml(r.started_at)} · ${escHtml(r.trigger)} · ${r.duration_sec != null ? r.duration_sec + 's' : '-'}]</span> ${escHtml(r.summary || '')}</div>
+            ${errBlock}
+          </div>`;
+        }).join("") || '<div class="empty">暂无运行记录</div>';
+        return `
+          <div class="item-card${j.latest_status === 'failed' ? ' open' : ''}">
+            <div class="item-summary" style="cursor:pointer;" onclick="this.parentElement.classList.toggle('open')">
+              <div class="item-head">
+                <span class="item-title">${escHtml(j.label)} <span style="font-size:12px;color:var(--muted);font-weight:400;">(${escHtml(j.job_name)})</span></span>
+                <div>${stBadge} <span class="badge badge-blue">${escHtml(j.schedule)}</span></div>
+              </div>
+              <div class="item-meta">上次: ${escHtml(j.latest_at || '从未')} · 耗时: ${j.latest_duration_sec != null ? j.latest_duration_sec + 's' : '-'}${j.latest_summary ? ' · ' + escHtml(j.latest_summary) : ''}</div>
+            </div>
+            <div class="item-detail">${runRows}</div>
+          </div>
+        `;
+      }).join("") : '<div class="empty">暂无任务记录</div>';
 
       const inter = data.screener_intersection || {};
       const interItems = inter.items || [];

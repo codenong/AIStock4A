@@ -12,6 +12,7 @@ from pathlib import Path
 
 from datasource.env_loader import load_dotenv_safe
 from datasource.intersection_screener import run_intersection_screener
+from datasource.job_run_logger import run_with_job_log
 from datasource.market_screener import get_screener_top_llm
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
@@ -32,11 +33,17 @@ def main() -> int:
     args = parser.parse_args()
 
     root = Path(args.data_root) if args.data_root else _resolve_data_root()
-    res = run_intersection_screener(
-        data_root=root,
-        use_llm=not args.no_llm,
-        top_llm=args.top_llm,
-        debug=args.debug,
+    res = run_with_job_log(
+        root,
+        "intersection_job",
+        lambda: run_intersection_screener(
+            data_root=root,
+            use_llm=not args.no_llm,
+            top_llm=args.top_llm,
+            debug=args.debug,
+        ),
+        trigger="cli",
+        summary_fn=lambda r: f"初步 {r.get('prelim_count',0)} -> LLM复核 {r.get('llm_reviewed_count',0)} -> 淘汰 {r.get('pruned_count',0)} -> 最终 {r.get('count',0)}",
     )
     print(
         f"[intersection] 初步交集 {res['prelim_count']} 只 | LLM复核 {res['llm_reviewed_count']} 只 | "

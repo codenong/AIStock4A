@@ -21,6 +21,7 @@ from fastapi import APIRouter, Query
 from datasource.local_data_adapter import load_breadth_from_sentiment
 from datasource.market_screener import get_screener_max_candidates, run_market_screener
 from datasource.intersection_screener import run_intersection_screener
+from datasource.job_run_logger import build_job_status_overview, run_with_job_log
 from datasource.quality_screener import run_quality_screener
 from datasource.valuation_engine import (
     enrich_cyclical_with_valuations,
@@ -123,6 +124,7 @@ def get_overview_payload(data_root: Optional[Path] = None) -> Dict[str, Any]:
             "market_screener": market_screener,
             "quality_screener": quality_screener,
             "screener_intersection": screener_intersection,
+            "job_runs": build_job_status_overview(root),
             "strategic_whitelist": whitelist,
             "pending_plans": pending_plans,
             "positions": positions,
@@ -196,9 +198,13 @@ def topdown_run(
 
 @router.post("/hourly-watch")
 def topdown_hourly_watch(force: int = Query(default=0)) -> Dict[str, Any]:
-    res = hourly_macro_watch.run_once(
-        data_root=_resolve_data_root(),
-        force=bool(force),
+    root = _resolve_data_root()
+    res = run_with_job_log(
+        root,
+        "hourly_macro_watch",
+        lambda: hourly_macro_watch.run_once(data_root=root, force=bool(force)),
+        trigger="manual",
+        summary_fn=lambda r: f"检查 {r.get('checked',0)} · 新进展 {r.get('new_news_events',0)} · 重估 {r.get('analyzed_events',0)}",
     )
     return {"code": 0, "data": res}
 
@@ -233,9 +239,13 @@ def _hourly_watch_worker() -> None:
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         print(f"[hourly-macro-watch] {now_str} 开始执行整点巡检...", file=sys.stderr, flush=True)
         try:
-            res = hourly_macro_watch.run_once(
-                data_root=_resolve_data_root(),
-                debug=True,
+            root = _resolve_data_root()
+            res = run_with_job_log(
+                root,
+                "hourly_macro_watch",
+                lambda: hourly_macro_watch.run_once(data_root=root, debug=True),
+                trigger="schedule",
+                summary_fn=lambda r: f"检查 {r.get('checked',0)} · 新进展 {r.get('new_news_events',0)} · 重估 {r.get('analyzed_events',0)}",
             )
             print(
                 f"[hourly-macro-watch] 巡检完成: {res}",
@@ -297,22 +307,46 @@ def _daily_screener_worker() -> None:
         sync_enabled = os.getenv("DAILY_KLINE_SYNC_ENABLED", "1").strip().lower() not in ("0", "false", "no")
         if sync_enabled:
             try:
-                k_stats = download_all_klines(data_root=root, days=750, min_age_hours=16.0, verbose=False)
+                k_stats = run_with_job_log(
+                    root,
+                    "daily_kline_sync",
+                    lambda: download_all_klines(data_root=root, days=750, min_age_hours=16.0, verbose=False),
+                    trigger="schedule",
+                    summary_fn=lambda s: f"总 {s.get('total',0)} · 下载 {s.get('downloaded',0)} · 跳过 {s.get('skipped',0)} · 黑名单 {s.get('blacklisted',0)} · 失败 {s.get('failed',0)}",
+                )
                 print(f"[daily-screener] K线增量同步完成: {k_stats}", file=sys.stderr, flush=True)
             except Exception as exc:
                 print(f"[WARN] 定时 K线增量同步异常(不阻塞后续扫盘): {exc}", file=sys.stderr, flush=True)
         try:
-            v_res = run_market_screener(data_root=root, max_candidates=max_c, use_llm=False, force_refresh=True)
+            v_res = run_with_job_log(
+                root,
+                "screener_job",
+                lambda: run_market_screener(data_root=root, max_candidates=max_c, use_llm=False, force_refresh=True),
+                trigger="schedule",
+                summary_fn=lambda r: f"扫描 {r.get('scanned_total',0)} -> 初筛 {r.get('prefiltered_count',0)} -> 合格 {r.get('qualified_count',0)} -> Top {len(r.get('items',[]))}",
+            )
             print(f"[daily-screener] 性价比扫雷完成: 合格 {v_res.get('qualified_count', 0)} 只 -> Top {len(v_res.get('items', []))} 只", file=sys.stderr, flush=True)
         except Exception as exc:
             print(f"[WARN] 定时性价比扫雷异常: {exc}", file=sys.stderr, flush=True)
         try:
-            q_res = run_quality_screener(data_root=root, max_candidates=max_c, use_llm=False, force_refresh=False)
+            q_res = run_with_job_log(
+                root,
+                "quality_job",
+                lambda: run_quality_screener(data_root=root, max_candidates=max_c, use_llm=False, force_refresh=False),
+                trigger="schedule",
+                summary_fn=lambda r: f"扫描 {r.get('scanned_total',0)} -> 初筛 {r.get('prefiltered_count',0)} -> 合格 {r.get('qualified_count',0)} -> Top {len(r.get('items',[]))}",
+            )
             print(f"[daily-screener] 好公司筛选完成: 合格 {q_res.get('qualified_count', 0)} 只 -> Top {len(q_res.get('items', []))} 只", file=sys.stderr, flush=True)
         except Exception as exc:
             print(f"[WARN] 定时好公司筛选异常: {exc}", file=sys.stderr, flush=True)
         try:
-            i_res = run_intersection_screener(data_root=root, use_llm=True)
+            i_res = run_with_job_log(
+                root,
+                "intersection_job",
+                lambda: run_intersection_screener(data_root=root, use_llm=True),
+                trigger="schedule",
+                summary_fn=lambda r: f"初步 {r.get('prelim_count',0)} -> LLM复核 {r.get('llm_reviewed_count',0)} -> 淘汰 {r.get('pruned_count',0)} -> 最终 {r.get('count',0)}",
+            )
             print(f"[daily-screener] 双优交集复核完成: 初步 {i_res.get('prelim_count', 0)} 只 -> LLM {i_res.get('llm_reviewed_count', 0)} 只 -> 最终 {i_res.get('count', 0)} 只", file=sys.stderr, flush=True)
         except Exception as exc:
             print(f"[WARN] 定时双优交集复核异常: {exc}", file=sys.stderr, flush=True)
@@ -365,11 +399,18 @@ def topdown_screener_run(
     top_n: int = Query(default=25),
     use_llm: int = Query(default=0),
 ) -> Dict[str, Any]:
-    res = run_market_screener(
-        data_root=_resolve_data_root(),
-        max_candidates=max_candidates if max_candidates is not None else get_screener_max_candidates(),
-        top_n=top_n,
-        use_llm=bool(use_llm),
+    root = _resolve_data_root()
+    res = run_with_job_log(
+        root,
+        "screener_job",
+        lambda: run_market_screener(
+            data_root=root,
+            max_candidates=max_candidates if max_candidates is not None else get_screener_max_candidates(),
+            top_n=top_n,
+            use_llm=bool(use_llm),
+        ),
+        trigger="manual",
+        summary_fn=lambda r: f"扫描 {r.get('scanned_total',0)} -> 初筛 {r.get('prefiltered_count',0)} -> 合格 {r.get('qualified_count',0)} -> Top {len(r.get('items',[]))}",
     )
     return {"ok": True, "data": res}
 
@@ -380,11 +421,18 @@ def topdown_quality_run(
     top_n: int = Query(default=25),
     use_llm: int = Query(default=0),
 ) -> Dict[str, Any]:
-    res = run_quality_screener(
-        data_root=_resolve_data_root(),
-        max_candidates=max_candidates if max_candidates is not None else get_screener_max_candidates(),
-        top_n=top_n,
-        use_llm=bool(use_llm),
+    root = _resolve_data_root()
+    res = run_with_job_log(
+        root,
+        "quality_job",
+        lambda: run_quality_screener(
+            data_root=root,
+            max_candidates=max_candidates if max_candidates is not None else get_screener_max_candidates(),
+            top_n=top_n,
+            use_llm=bool(use_llm),
+        ),
+        trigger="manual",
+        summary_fn=lambda r: f"扫描 {r.get('scanned_total',0)} -> 初筛 {r.get('prefiltered_count',0)} -> 合格 {r.get('qualified_count',0)} -> Top {len(r.get('items',[]))}",
     )
     return {"ok": True, "data": res}
 
@@ -394,9 +442,12 @@ def topdown_intersection_run(
     top_llm: Optional[int] = Query(default=None),
     use_llm: int = Query(default=1),
 ) -> Dict[str, Any]:
-    res = run_intersection_screener(
-        data_root=_resolve_data_root(),
-        top_llm=top_llm,
-        use_llm=bool(use_llm),
+    root = _resolve_data_root()
+    res = run_with_job_log(
+        root,
+        "intersection_job",
+        lambda: run_intersection_screener(data_root=root, top_llm=top_llm, use_llm=bool(use_llm)),
+        trigger="manual",
+        summary_fn=lambda r: f"初步 {r.get('prelim_count',0)} -> LLM复核 {r.get('llm_reviewed_count',0)} -> 淘汰 {r.get('pruned_count',0)} -> 最终 {r.get('count',0)}",
     )
     return {"ok": True, "data": res}
