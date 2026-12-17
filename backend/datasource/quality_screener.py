@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 
 from datasource.global_market_fetcher import OpenAICompatibleLLMClient, normalize_ashare_code
 from datasource.global_signals import GlobalTheme, search_global_news
-from datasource.market_screener import _is_excluded_financial, _load_or_fetch_snapshot_list, _to_float, get_screener_max_candidates
+from datasource.market_screener import _is_excluded_financial, _is_premarket_zero_volume, _load_or_fetch_snapshot_list, _to_float, get_screener_max_candidates
 from datasource.valuation_engine import (
     evaluate_stock_valuation,
     fetch_eastmoney_risk_notices,
@@ -79,6 +79,9 @@ def prefilter_quality_candidates(
     """第一层：利用 PB/PE 隐含 ROE (PB / PE_TTM) 在全市场筛选高赚钱效率的好公司候选。"""
     if max_candidates is None:
         max_candidates = get_screener_max_candidates()
+    premarket = _is_premarket_zero_volume(rows)
+    if premarket:
+        print("[INFO] 检测到盘前/非交易时段快照（当日成交额清零），好公司一层跳过单日成交额与换手率过滤，交由二层20日均额与量比把关", file=sys.stderr)
     scored: List[Dict[str, Any]] = []
     for r in rows:
         name = str(r.get("name") or "")
@@ -88,12 +91,15 @@ def prefilter_quality_candidates(
         if _is_excluded_financial(name, ind):
             continue
         mv = float(r.get("total_mv_yi") or 0.0)
-        amt = float(r.get("amount_yi") or 0.0)
-        if mv < min_mv_yi or amt < min_amount_yi:
+        if mv < min_mv_yi:
             continue
-        raw_turn = r.get("turnover_pct")
-        if raw_turn is not None and float(raw_turn) < min_turnover_pct:
-            continue
+        if not premarket:
+            amt = float(r.get("amount_yi") or 0.0)
+            if amt < min_amount_yi:
+                continue
+            raw_turn = r.get("turnover_pct")
+            if raw_turn is not None and float(raw_turn) < min_turnover_pct:
+                continue
 
         pb = _to_float(r.get("pb"))
         pe = _to_float(r.get("pe_ttm"))
@@ -389,7 +395,7 @@ def run_quality_screener(
             if (
                 val.get("liquidity_tier") == "LOW"
                 or (avg20 is not None and float(avg20) < min_avg_amount_20d_yi)
-                or (turn_v is not None and float(turn_v) < min_turnover_pct)
+                or (turn_v is not None and float(turn_v) > 0 and float(turn_v) < min_turnover_pct)
             ):
                 stats["low_liq"] += 1
                 continue

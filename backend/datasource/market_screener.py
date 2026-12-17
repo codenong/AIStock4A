@@ -461,6 +461,15 @@ def _is_excluded_financial(name: str, industry: str) -> bool:
     return False
 
 
+
+def _is_premarket_zero_volume(rows: List[Dict[str, Any]]) -> bool:
+    """盘前/集合竞价时段(如北京 09:15~09:25)腾讯会将当日成交额和换手率清零，自动识别以免误杀全市场。"""
+    if not rows:
+        return False
+    nonzero = sum(1 for r in rows if float(r.get("amount_yi") or 0.0) > 0)
+    return nonzero < max(5, int(len(rows) * 0.05))
+
+
 def prefilter_market_candidates(
     rows: List[Dict[str, Any]],
     *,
@@ -477,6 +486,9 @@ def prefilter_market_candidates(
     """
     if max_candidates is None:
         max_candidates = get_screener_max_candidates()
+    premarket = _is_premarket_zero_volume(rows)
+    if premarket:
+        print("[INFO] 检测到盘前/非交易时段快照（当日成交额清零），一层跳过单日成交额与换手率过滤，交由二层20日均额与量比把关", file=sys.stderr)
     scored: List[Dict[str, Any]] = []
     for r in rows:
         name = str(r.get("name") or "")
@@ -486,12 +498,15 @@ def prefilter_market_candidates(
         if _is_excluded_financial(name, ind):
             continue
         mv = float(r.get("total_mv_yi") or 0.0)
-        amt = float(r.get("amount_yi") or 0.0)
-        if mv < min_mv_yi or amt < min_amount_yi:
+        if mv < min_mv_yi:
             continue
-        raw_turn = r.get("turnover_pct")
-        if raw_turn is not None and float(raw_turn) < min_turnover_pct:
-            continue
+        if not premarket:
+            amt = float(r.get("amount_yi") or 0.0)
+            if amt < min_amount_yi:
+                continue
+            raw_turn = r.get("turnover_pct")
+            if raw_turn is not None and float(raw_turn) < min_turnover_pct:
+                continue
         model = infer_valuation_model(ind)
         pb = _to_float(r.get("pb"))
         pe = _to_float(r.get("pe_ttm"))
@@ -591,7 +606,19 @@ def _load_or_fetch_snapshot_list(
             enable_sina_fallback=False,
         )
 
-    if cache_path and len(items) >= 100:
+    fresh_is_premarket = _is_premarket_zero_volume(items)
+    if fresh_is_premarket and cache_path and cache_path.exists():
+        # 盘前/集合竞价期间实时成交额被清零：优先复用上一收盘日的有效缓存，不覆盖旧快照
+        try:
+            old_cached = json.loads(cache_path.read_text(encoding="utf-8"))
+            old_items = old_cached.get("items") or []
+            if len(old_items) >= 100 and not _is_premarket_zero_volume(old_items):
+                print("[INFO] 当前为盘前清零时段，保留并复用上一收盘日有效快照缓存", file=sys.stderr)
+                return old_items
+        except Exception:
+            pass
+
+    if cache_path and len(items) >= 100 and not fresh_is_premarket:
         try:
             cache_path.parent.mkdir(parents=True, exist_ok=True)
             cache_path.write_text(
@@ -689,7 +716,7 @@ def run_market_screener(
             if (
                 val.get("liquidity_tier") == "LOW"
                 or (avg20 is not None and float(avg20) < min_avg_amount_20d_yi)
-                or (turn_v is not None and float(turn_v) < min_turnover_pct)
+                or (turn_v is not None and float(turn_v) > 0 and float(turn_v) < min_turnover_pct)
             ):
                 stats["low_liq"] += 1
                 continue
