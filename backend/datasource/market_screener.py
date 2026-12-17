@@ -813,7 +813,7 @@ def run_market_screener(
             else:
                 out = ScreenerOutlookOutput.model_validate_json(llm.chat_json(SCREENER_SYSTEM_PROMPT, user_prompt))
             out_map = {normalize_ashare_code(x.code) or x.code: x for x in out.items}
-            for it in top_items:
+            for it in passed:
                 o = out_map.get(it["code"])
                 if o:
                     it["outlook"] = o.outlook
@@ -829,6 +829,7 @@ def run_market_screener(
         "prefiltered_count": len(prefiltered),
         "qualified_count": len(passed),
         "items": top_items,
+        "qualified_items": passed[:120],
     }
     if data_root is not None:
         out_path = Path(data_root) / "topdown" / "market_screener.json"

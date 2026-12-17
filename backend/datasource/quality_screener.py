@@ -186,12 +186,14 @@ def compute_screener_intersection(data_root: Optional[Path]) -> Dict[str, Any]:
     v_items: List[Dict[str, Any]] = []
     if q_path.exists():
         try:
-            q_items = (json.loads(q_path.read_text(encoding="utf-8")) or {}).get("items") or []
+            q_data = json.loads(q_path.read_text(encoding="utf-8")) or {}
+            q_items = q_data.get("qualified_items") or q_data.get("items") or []
         except Exception:
             q_items = []
     if v_path.exists():
         try:
-            v_items = (json.loads(v_path.read_text(encoding="utf-8")) or {}).get("items") or []
+            v_data = json.loads(v_path.read_text(encoding="utf-8")) or {}
+            v_items = v_data.get("qualified_items") or v_data.get("items") or []
         except Exception:
             v_items = []
 
@@ -238,6 +240,7 @@ def compute_screener_intersection(data_root: Optional[Path]) -> Dict[str, Any]:
                 "odds_tier": tier,
                 "odds_label": q.get("odds_label") or (v.get("odds_label") if v else ""),
                 "implied_roe_pct": q.get("implied_roe_pct"),
+                "actual_roe_pct": q.get("actual_roe_pct"),
                 "yoy_profit_growth_pct": q.get("yoy_profit_growth_pct"),
                 "debt_ratio": q.get("debt_ratio"),
                 "quality_score": q.get("quality_score"),
@@ -252,7 +255,14 @@ def compute_screener_intersection(data_root: Optional[Path]) -> Dict[str, Any]:
             }
         )
 
-    merged.sort(key=lambda x: (x["in_both_pools"], float(x.get("quality_score") or 0.0)), reverse=True)
+    merged.sort(
+        key=lambda x: (
+            x.get("quality_tier") == "核心优质",
+            x["in_both_pools"],
+            float(x.get("quality_score") or 0.0),
+        ),
+        reverse=True,
+    )
     payload = {
         "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "count": len(merged),
@@ -385,9 +395,10 @@ def run_quality_screener(
                 continue
 
             roe_v = float(cand.get("implied_roe_pct") or 0.0)
+            eff_roe = float(actual_roe) if actual_roe is not None else roe_v
             growth_bonus = min(40.0, max(0.0, float(yoy_pct if yoy_pct is not None else 10.0))) * 0.35
             debt_bonus = max(0.0, 60.0 - float(debt_ratio if debt_ratio is not None else 45.0)) * 0.2
-            q_score = round(roe_v * 0.55 + growth_bonus + debt_bonus, 2)
+            q_score = round(eff_roe * 0.55 + growth_bonus + debt_bonus, 2)
 
             passed.append(
                 {
@@ -487,7 +498,7 @@ def run_quality_screener(
             else:
                 out = QualityCheckOutput.model_validate_json(llm.chat_json(QUALITY_SYSTEM_PROMPT, user_prompt))
             out_map = {normalize_ashare_code(x.code) or x.code: x for x in out.items}
-            for it in top_items:
+            for it in passed:
                 o = out_map.get(it["code"])
                 if o:
                     it["quality_tier"] = o.quality_tier
@@ -503,6 +514,7 @@ def run_quality_screener(
         "prefiltered_count": len(prefiltered),
         "qualified_count": len(passed),
         "items": top_items,
+        "qualified_items": passed[:120],
     }
     if data_root is not None:
         out_path = Path(data_root) / "topdown" / "quality_screener.json"
