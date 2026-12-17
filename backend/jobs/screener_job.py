@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 
 from datasource.env_loader import load_dotenv_safe
-from datasource.market_screener import get_screener_max_candidates
+from datasource.market_screener import get_screener_max_candidates, get_screener_top_llm
 from datasource.market_screener import run_market_screener
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
@@ -30,6 +30,8 @@ def main() -> int:
     parser.add_argument("--min-amount", type=float, default=1.0, help="Min daily turnover in 亿元")
     parser.add_argument("--max-candidates", type=int, default=get_screener_max_candidates())
     parser.add_argument("--top-n", type=int, default=25)
+    parser.add_argument("--top-llm", type=int, default=get_screener_top_llm(), help="Max stocks sent to LLM (env SCREENER_TOP_LLM)")
+    parser.add_argument("--llm-all", action="store_true", help="Call LLM on all top_n instead of only preliminary intersection")
     parser.add_argument("--no-llm", action="store_true")
     parser.add_argument("--debug", action="store_true")
     args = parser.parse_args()
@@ -41,6 +43,8 @@ def main() -> int:
         min_amount_yi=args.min_amount,
         max_candidates=args.max_candidates,
         top_n=args.top_n,
+        top_llm=args.top_llm,
+        llm_only_intersection=not args.llm_all,
         use_llm=not args.no_llm,
         debug=args.debug,
     )

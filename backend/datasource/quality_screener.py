@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 
 from datasource.global_market_fetcher import OpenAICompatibleLLMClient, normalize_ashare_code
 from datasource.global_signals import GlobalTheme, search_global_news
-from datasource.market_screener import _is_excluded_financial, _is_premarket_zero_volume, _load_or_fetch_snapshot_list, _to_float, get_screener_max_candidates
+from datasource.market_screener import _is_excluded_financial, _is_premarket_zero_volume, _load_or_fetch_snapshot_list, _to_float, get_screener_max_candidates, get_screener_top_llm
 from datasource.valuation_engine import (
     evaluate_stock_valuation,
     fetch_eastmoney_risk_notices,
@@ -374,7 +374,8 @@ def run_quality_screener(
     max_candidates: Optional[int] = None,
     top_n: int = 25,
     max_per_industry_final: int = 4,
-    top_llm: int = 25,
+    top_llm: Optional[int] = None,
+    llm_only_intersection: bool = True,
     use_llm: bool = True,
     force_refresh: bool = False,
     eval_pause_sec: float = 1.0,
@@ -388,6 +389,8 @@ def run_quality_screener(
     """执行全市场好公司三层筛选，落盘 quality_screener.json 并自动刷新交集池。"""
     if max_candidates is None:
         max_candidates = get_screener_max_candidates()
+    if top_llm is None:
+        top_llm = get_screener_top_llm()
     t0 = time.monotonic()
     raw_list = _load_or_fetch_snapshot_list(
         data_root=data_root,
@@ -550,9 +553,39 @@ def run_quality_screener(
     # 第三层：AI 商业模式与真假增长拆账
     llm = llm_client or OpenAICompatibleLLMClient()
     nf = notice_fetcher or fetch_eastmoney_risk_notices
-    if use_llm and llm.available and top_items:
+    llm_targets: List[Dict[str, Any]] = []
+    if use_llm and llm.available and passed:
+        if llm_only_intersection and data_root is not None:
+            v_path = Path(data_root) / "topdown" / "market_screener.json"
+            v_codes: set[str] = set()
+            if v_path.exists():
+                try:
+                    v_data = json.loads(v_path.read_text(encoding="utf-8")) or {}
+                    v_list = v_data.get("qualified_items") or v_data.get("items") or []
+                    v_codes = {str(x.get("code") or "") for x in v_list if x.get("code")}
+                except Exception:
+                    v_codes = set()
+            for it in passed:
+                odds = it.get("odds")
+                tier = it.get("odds_tier")
+                value_ok = (it["code"] in v_codes) or (
+                    tier in ("HIGH_ODDS", "MEDIUM_ODDS", "BELOW_FLOOR_STABLE")
+                    and (odds is None or float(odds) >= 1.5 or tier == "BELOW_FLOOR_STABLE")
+                )
+                if value_ok:
+                    llm_targets.append(it)
+                    if len(llm_targets) >= top_llm:
+                        break
+            if debug or llm_targets:
+                print(
+                    f"[INFO] 好公司筛选 LLM 复核（仅交集模式）: 合格池 {len(passed)} 只 -> 命中初步交集 {len(llm_targets)} 只 (上限 {top_llm})",
+                    file=sys.stderr,
+                )
+        else:
+            llm_targets = top_items[:top_llm]
+    if use_llm and llm.available and llm_targets:
         ctx_list: List[Dict[str, Any]] = []
-        for it in top_items[:top_llm]:
+        for it in llm_targets:
             notices = []
             try:
                 notices = [f"[{n.get('date','')}] {n.get('title','')}" for n in (nf(it["code"]) or [])[:5]]

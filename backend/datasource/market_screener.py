@@ -79,6 +79,17 @@ def get_screener_max_candidates(default: int = 200) -> int:
         return default
 
 
+def get_screener_top_llm(default: int = 200) -> int:
+    """读取环境变量 SCREENER_TOP_LLM（默认 200，范围 1~500）。"""
+    raw = os.getenv("SCREENER_TOP_LLM", "").strip()
+    if not raw:
+        return default
+    try:
+        return max(1, min(500, int(raw)))
+    except Exception:
+        return default
+
+
 def _to_float(val: Any) -> Optional[float]:
     if val is None or val == "-" or val == "":
         return None
@@ -641,7 +652,8 @@ def run_market_screener(
     max_candidates: Optional[int] = None,
     top_n: int = 25,
     max_per_industry_final: int = 4,
-    top_llm: int = 25,
+    top_llm: Optional[int] = None,
+    llm_only_intersection: bool = True,
     use_llm: bool = True,
     force_refresh: bool = False,
     eval_pause_sec: float = 1.2,
@@ -654,6 +666,8 @@ def run_market_screener(
     """执行三层全市场性价比扫描并落盘至 data/topdown/market_screener.json。"""
     if max_candidates is None:
         max_candidates = get_screener_max_candidates()
+    if top_llm is None:
+        top_llm = get_screener_top_llm()
     t0 = time.monotonic()
     raw_list = _load_or_fetch_snapshot_list(
         data_root=data_root,
@@ -807,8 +821,27 @@ def run_market_screener(
     # 第三层：对 Top N 洁净标的做“未来是否在变好” AI 验证
     llm = llm_client or OpenAICompatibleLLMClient()
     nf = notice_fetcher or fetch_eastmoney_risk_notices
-    if use_llm and llm.available and top_items:
-        llm_targets = top_items[:top_llm]
+    llm_targets: List[Dict[str, Any]] = []
+    if use_llm and llm.available and passed:
+        if llm_only_intersection and data_root is not None:
+            q_path = Path(data_root) / "topdown" / "quality_screener.json"
+            q_codes: set[str] = set()
+            if q_path.exists():
+                try:
+                    q_data = json.loads(q_path.read_text(encoding="utf-8")) or {}
+                    q_list = q_data.get("qualified_items") or q_data.get("items") or []
+                    q_codes = {str(x.get("code") or "") for x in q_list if x.get("code")}
+                except Exception:
+                    q_codes = set()
+            llm_targets = [it for it in passed if it["code"] in q_codes][:top_llm]
+            if debug or llm_targets:
+                print(
+                    f"[INFO] 性价比扫雷 LLM 复核（仅交集模式）: 好公司池 {len(q_codes)} 只 -> 命中交集 {len(llm_targets)} 只 (上限 {top_llm})",
+                    file=sys.stderr,
+                )
+        else:
+            llm_targets = top_items[:top_llm]
+    if use_llm and llm.available and llm_targets:
         ctx_list: List[Dict[str, Any]] = []
         for it in llm_targets:
             notices = []
