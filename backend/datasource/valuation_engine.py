@@ -689,65 +689,93 @@ def _ensure_baostock_login():
     return bs
 
 
-def fetch_baostock_financial_reports(code: str, page_size: int = 8) -> List[Dict[str, Any]]:
-    """优先使用 Baostock 获取近 N 期季度利润与资产负债数据（无 HTTP 反爬）。"""
+def fetch_baostock_financial_reports(
+    code: str,
+    page_size: int = 8,
+    existing_reports: Optional[List[Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
+    """优先使用 Baostock 增量获取缺失的季度利润与资产负债数据（跳过已有完整缓存的旧季度）。"""
     global _BS_LOGGED_IN
     bs_code = _to_baostock_code(code)
     if not bs_code:
         return []
-    now_year = datetime.now(timezone.utc).year
-    years = [now_year, now_year - 1, now_year - 2]
+    now_dt = datetime.now(timezone.utc)
+    now_year = now_dt.year
+    existing_list = list(existing_reports or [])
+    by_date: Dict[str, Dict[str, Any]] = {
+        str(r.get("report_date") or "")[:10]: dict(r)
+        for r in existing_list
+        if r.get("report_date")
+    }
+    cached_yqs = {
+        yq for dt in by_date.keys()
+        if (yq := _report_date_to_yq(dt)) is not None
+        and by_date[dt].get("net_profit") is not None
+    }
+    # 按从新到旧生成目标季度；若已有缓存则跳过已齐全季度，只查缺失的最新季度
+    target_yqs: List[tuple[int, int]] = []
+    for yr in (now_year, now_year - 1, now_year - 2):
+        for q in (4, 3, 2, 1):
+            if yr == now_year and (q - 1) * 3 >= now_dt.month:
+                continue
+            if (yr, q) in cached_yqs:
+                continue
+            target_yqs.append((yr, q))
+    if not target_yqs:
+        return sorted(by_date.values(), key=lambda x: x["report_date"], reverse=True)[:page_size]
+    # 已有缓存时最多只补查前 2 个缺失季度，砍掉 90% 无效 RPC
+    if existing_list:
+        target_yqs = target_yqs[:2]
+
     with _BS_LOCK:
         try:
             bs = _ensure_baostock_login()
             if bs is None:
-                return []
-            by_date: Dict[str, Dict[str, Any]] = {}
-            for yr in years:
-                for q in (4, 3, 2, 1):
-                    rs_p = bs.query_profit_data(code=bs_code, year=yr, quarter=q)
-                    if getattr(rs_p, "error_code", "") != "0":
+                return existing_list[:page_size]
+            for yr, q in target_yqs:
+                rs_p = bs.query_profit_data(code=bs_code, year=yr, quarter=q)
+                if getattr(rs_p, "error_code", "") != "0":
+                    continue
+                while rs_p.next():
+                    row = rs_p.get_row_data()
+                    # [code, pubDate, statDate, roeAvg, npMargin, gpMargin, netProfit, epsTTM, MBRevenue, totalShare, liqaShare]
+                    if len(row) < 9 or not row[2]:
                         continue
-                    while rs_p.next():
-                        row = rs_p.get_row_data()
-                        # [code, pubDate, statDate, roeAvg, npMargin, gpMargin, netProfit, epsTTM, MBRevenue, totalShare, liqaShare]
-                        if len(row) < 9 or not row[2]:
+                    sdate = str(row[2])[:10]
+                    entry = by_date.setdefault(sdate, {"report_date": sdate, "revenue": None, "net_profit": None, "deduct_net_profit": None, "bps": None, "debt_ratio": None, "roe_pct": None})
+                    try:
+                        if row[8]:
+                            entry["revenue"] = float(row[8])
+                    except Exception:
+                        pass
+                    try:
+                        if row[6]:
+                            entry["net_profit"] = float(row[6])
+                    except Exception:
+                        pass
+                    try:
+                        if row[3]:
+                            rval = float(row[3])
+                            entry["roe_pct"] = round(rval * 100.0 if abs(rval) <= 1.5 else rval, 2)
+                    except Exception:
+                        pass
+
+                rs_b = bs.query_balance_data(code=bs_code, year=yr, quarter=q)
+                if getattr(rs_b, "error_code", "") == "0":
+                    while rs_b.next():
+                        row = rs_b.get_row_data()
+                        # [code, pubDate, statDate, currentRatio, quickRatio, cashRatio, YOYLiability, liabilityToAsset, assetToEquity]
+                        if len(row) < 8 or not row[2]:
                             continue
                         sdate = str(row[2])[:10]
                         entry = by_date.setdefault(sdate, {"report_date": sdate, "revenue": None, "net_profit": None, "deduct_net_profit": None, "bps": None, "debt_ratio": None, "roe_pct": None})
                         try:
-                            if row[8]:
-                                entry["revenue"] = float(row[8])
+                            if row[7]:
+                                # Baostock liabilityToAsset 为小数(如 0.65 -> 65.0%)
+                                val = float(row[7])
+                                entry["debt_ratio"] = round(val * 100.0 if val <= 1.5 else val, 2)
                         except Exception:
                             pass
-                        try:
-                            if row[6]:
-                                entry["net_profit"] = float(row[6])
-                        except Exception:
-                            pass
-                        try:
-                            if row[3]:
-                                rval = float(row[3])
-                                entry["roe_pct"] = round(rval * 100.0 if abs(rval) <= 1.5 else rval, 2)
-                        except Exception:
-                            pass
-
-                    rs_b = bs.query_balance_data(code=bs_code, year=yr, quarter=q)
-                    if getattr(rs_b, "error_code", "") == "0":
-                        while rs_b.next():
-                            row = rs_b.get_row_data()
-                            # [code, pubDate, statDate, currentRatio, quickRatio, cashRatio, YOYLiability, liabilityToAsset, assetToEquity]
-                            if len(row) < 8 or not row[2]:
-                                continue
-                            sdate = str(row[2])[:10]
-                            entry = by_date.setdefault(sdate, {"report_date": sdate, "revenue": None, "net_profit": None, "deduct_net_profit": None, "bps": None, "debt_ratio": None, "roe_pct": None})
-                            try:
-                                if row[7]:
-                                    # Baostock liabilityToAsset 为小数(如 0.65 -> 65.0%)
-                                    val = float(row[7])
-                                    entry["debt_ratio"] = round(val * 100.0 if val <= 1.5 else val, 2)
-                            except Exception:
-                                pass
             if not by_date:
                 return []
             out = sorted(by_date.values(), key=lambda x: x["report_date"], reverse=True)
@@ -895,6 +923,50 @@ def _financial_cache_ttl_sec(now: Optional[datetime] = None) -> int:
     return 21 * 86400
 
 
+def _expected_latest_report_date(now: Optional[datetime] = None) -> str:
+    """按 A 股法定披露节奏返回当前理应已齐备的最新报告期 YYYY-MM-DD。"""
+    dt = now or datetime.now()
+    y, m = dt.year, dt.month
+    if 5 <= m <= 8:
+        return f"{y}-03-31"
+    if 9 <= m <= 10:
+        return f"{y}-06-30"
+    if 11 <= m <= 12:
+        return f"{y}-09-30"
+    # 1~4 月（年报与一季报披露窗口结束前）
+    return f"{y - 1}-09-30"
+
+
+def _read_disk_cache_raw(path: Path) -> Optional[Dict[str, Any]]:
+    if not path.exists():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else None
+    except Exception:
+        return None
+
+
+def _report_date_to_yq(report_date: str) -> Optional[tuple[int, int]]:
+    rd = str(report_date or "")[:10]
+    if len(rd) < 10:
+        return None
+    try:
+        yr = int(rd[:4])
+        mmdd = rd[5:10]
+        if mmdd == "03-31":
+            return yr, 1
+        if mmdd == "06-30":
+            return yr, 2
+        if mmdd == "09-30":
+            return yr, 3
+        if mmdd == "12-31":
+            return yr, 4
+    except Exception:
+        pass
+    return None
+
+
 def _dividend_cache_ttl_sec(now: Optional[datetime] = None) -> int:
     """分红派息集中期（4~8月）缓存 14 天，其余月份缓存 30 天。"""
     month = (now or datetime.now()).month
@@ -932,20 +1004,36 @@ def _write_disk_cache(path: Path, code: str, data: Any) -> None:
 
 
 def fetch_financial_reports(code: str, page_size: int = 8, use_cache: bool = True) -> List[Dict[str, Any]]:
-    """统一财报入口：本地缓存(披露季3天/非披露季21天) -> Baostock -> 东财兜底。"""
+    """
+    统一财报入口（零多余网络请求版）：
+    1. 若本地缓存已达到当前法定应披露的最新报告期（如 11~4月已有 YYYY-09-30），直接跳过联网；
+    2. 否则仅在 TTL 到期时向 Baostock 增量补查缺失的 1~2 个最新季度并合并落盘；
+    3. Baostock 无数据时兜底东财。
+    """
     norm = normalize_ashare_code(code)
     cache_path = (_resolve_ve_data_root() / "topdown" / "financial_cache" / f"{norm}.json") if norm else None
+    existing: List[Dict[str, Any]] = []
     if use_cache and cache_path is not None:
-        cached = _read_disk_cache(cache_path, _financial_cache_ttl_sec())
-        if isinstance(cached, list) and cached:
-            return cached[:page_size]
+        raw_cache = _read_disk_cache_raw(cache_path)
+        if raw_cache and isinstance(raw_cache.get("data"), list) and raw_cache["data"]:
+            existing = raw_cache["data"]
+            latest_rd = str(existing[0].get("report_date") or "")[:10]
+            expected_rd = _expected_latest_report_date()
+            # 规则1：最新报告期已齐备且至少有 2 期历史（满足同比校验），永久免重拉直到下个财报季
+            if latest_rd >= expected_rd and len(existing) >= 2:
+                return existing[:page_size]
+            # 未齐备但 TTL 未到期，仍直接复用缓存避免频繁空查
+            ts = float(raw_cache.get("cached_ts") or 0.0)
+            if (time.time() - ts) < _financial_cache_ttl_sec():
+                return existing[:page_size]
 
-    reps = fetch_baostock_financial_reports(code, page_size=page_size)
+    # 规则2：增量只补查缺失的 1~2 个最新季度
+    reps = fetch_baostock_financial_reports(code, page_size=max(page_size, 8), existing_reports=existing or None)
     if not reps:
         reps = fetch_eastmoney_financial_reports(code, page_size=page_size)
     if reps and use_cache and cache_path is not None:
         _write_disk_cache(cache_path, norm, reps)
-    return reps
+    return reps[:page_size]
 
 
 def fetch_baostock_dividend_history(code: str, years: int = 3) -> Optional[float]:
