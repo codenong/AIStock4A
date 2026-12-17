@@ -756,6 +756,54 @@ def fetch_baostock_financial_reports(code: str, page_size: int = 8) -> List[Dict
             return []
 
 
+
+def fetch_baostock_kline(code: str, lookback: int = 750) -> List[list]:
+    """备用 K 线源：使用已登录的 Baostock 会话拉取前复权日线 [date, open, close, high, low, volume(手), amount(元)]。"""
+    global _BS_LOGGED_IN
+    bs_code = _to_baostock_code(code)
+    if not bs_code:
+        return []
+    end_dt = datetime.now(timezone.utc)
+    # 交易日约占自然日 67%，按 lookback * 1.65 回溯确保足够
+    start_dt = end_dt - timedelta(days=max(120, int(lookback * 1.65)))
+    with _BS_LOCK:
+        try:
+            bs = _ensure_baostock_login()
+            if bs is None:
+                return []
+            rs = bs.query_history_k_data_plus(
+                bs_code,
+                "date,open,close,high,low,volume,amount",
+                start_date=start_dt.strftime("%Y-%m-%d"),
+                end_date=end_dt.strftime("%Y-%m-%d"),
+                frequency="d",
+                adjustflag="2",
+            )
+            if getattr(rs, "error_code", "") != "0":
+                return []
+            out: List[list] = []
+            while rs.next():
+                row = rs.get_row_data()
+                if len(row) < 7 or not row[0]:
+                    continue
+                try:
+                    dt = str(row[0])
+                    o = float(row[1]) if row[1] else 0.0
+                    c = float(row[2]) if row[2] else 0.0
+                    h = float(row[3]) if row[3] else 0.0
+                    l = float(row[4]) if row[4] else 0.0
+                    vol_shares = float(row[5]) if row[5] else 0.0
+                    amt_rmb = float(row[6]) if row[6] else 0.0
+                    if c > 0:
+                        out.append([dt, o, c, h, l, vol_shares / 100.0, amt_rmb])
+                except Exception:
+                    continue
+            return out[-lookback:]
+        except Exception:
+            _BS_LOGGED_IN = False
+            return []
+
+
 def fetch_financial_reports(code: str, page_size: int = 8) -> List[Dict[str, Any]]:
     """统一财报入口：优先 Baostock，缺失或未安装时兜底东财。"""
     reps = fetch_baostock_financial_reports(code, page_size=page_size)
@@ -1064,6 +1112,8 @@ def evaluate_stock_valuation(
         kf = kline_fetcher or fetch_ashare_kline_tencent
         try:
             bars = kf(norm, 750) or []
+            if not bars and kline_fetcher is None:
+                bars = fetch_baostock_kline(norm, 750) or []
             fetched = [float(b[2]) for b in bars if len(b) >= 3 and float(b[2] or 0) > 0]
             if len(fetched) > len(close_list):
                 close_list = fetched
@@ -1076,7 +1126,9 @@ def evaluate_stock_valuation(
     if bars:
         amt_20d: List[float] = []
         for b in bars[-20:]:
-            if len(b) >= 6:
+            if len(b) >= 7 and b[6] is not None and float(b[6] or 0) > 0:
+                amt_20d.append(float(b[6]) / 1e8)
+            elif len(b) >= 6:
                 c_val = float(b[2] or 0)
                 v_hand = float(b[5] or 0)
                 if c_val > 0 and v_hand >= 0:
