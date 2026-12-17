@@ -1169,7 +1169,7 @@ def evaluate_stock_valuation(
         turnover_pct = snap.get("turnover_pct")
         liquidity_tier: Optional[str] = None
         if (avg_amount_20d_yi is not None and avg_amount_20d_yi < 0.5) or (
-            turnover_pct is not None and float(turnover_pct) < 0.3
+            turnover_pct is not None and float(turnover_pct) > 0 and float(turnover_pct) < 0.3
         ):
             liquidity_tier = "LOW"
             amt_part = f"20日均额{avg_amount_20d_yi:.2f}亿" if avg_amount_20d_yi is not None else ""
