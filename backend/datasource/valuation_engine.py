@@ -759,22 +759,79 @@ def fetch_baostock_financial_reports(code: str, page_size: int = 8) -> List[Dict
 
 
 
+_RAW_KLINES_CACHE: Dict[str, Any] = {"path": "", "mtime": 0.0, "data": {}}
+
+
+def _load_raw_klines_cached(raw_path: Path) -> Dict[str, Any]:
+    if not raw_path.exists():
+        return {}
+    try:
+        mt = raw_path.stat().st_mtime
+        p_str = str(raw_path)
+        if _RAW_KLINES_CACHE["path"] == p_str and _RAW_KLINES_CACHE["mtime"] == mt:
+            return _RAW_KLINES_CACHE["data"]
+        data = json.loads(raw_path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            _RAW_KLINES_CACHE["path"] = p_str
+            _RAW_KLINES_CACHE["mtime"] = mt
+            _RAW_KLINES_CACHE["data"] = data
+            return data
+    except Exception:
+        pass
+    return {}
+
+
+def _normalize_local_bars(series: Any) -> List[list]:
+    if isinstance(series, dict):
+        series = series.get("nodes") or series.get("bars") or series.get("klines") or []
+    if not isinstance(series, list):
+        return []
+    out: List[list] = []
+    for row in series:
+        if isinstance(row, list) and len(row) >= 6:
+            out.append(row)
+        elif isinstance(row, dict):
+            dt = str(row.get("date") or row.get("dt") or "")
+            o = float(row.get("open") or 0.0)
+            c = float(row.get("close") or 0.0)
+            h = float(row.get("high") or 0.0)
+            l = float(row.get("low") or 0.0)
+            v = float(row.get("volume") or row.get("vol") or 0.0)
+            amt = float(row.get("amount") or 0.0)
+            if dt and c > 0:
+                out.append([dt, o, c, h, l, v, amt] if amt > 0 else [dt, o, c, h, l, v])
+    return out
+
+
 def load_cached_kline(code: str, lookback: int = 750) -> List[list]:
-    """优先读取本地离线下载的 Baostock K 线缓存 (data/topdown/kline_cache/<code>.json)。"""
+    """
+    优先读取本地 K 线数据（零网络请求）：
+    1. data/topdown/kline_cache/<code>.json（Baostock 全市场离线缓存）
+    2. data/raw/klines.json（主项目 EOD 落盘的 K 线库，按 mtime 内存缓存）
+    """
     norm = normalize_ashare_code(code)
     if not norm:
         return []
     env_dir = os.getenv("ASTOCK_DATA_DIR", "").strip()
     root = Path(env_dir) if env_dir else (Path(__file__).resolve().parents[1] / "data")
+
     p = root / "topdown" / "kline_cache" / f"{norm}.json"
-    if not p.exists():
-        return []
-    try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-        bars = data.get("bars") or []
-        return bars[-lookback:] if isinstance(bars, list) else []
-    except Exception:
-        return []
+    if p.exists():
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            bars = data.get("bars") or []
+            if isinstance(bars, list) and bars:
+                return bars[-lookback:]
+        except Exception:
+            pass
+
+    raw_data = _load_raw_klines_cached(root / "raw" / "klines.json")
+    series = raw_data.get(norm) or raw_data.get(norm[2:])
+    if series:
+        norm_bars = _normalize_local_bars(series)
+        if norm_bars:
+            return norm_bars[-lookback:]
+    return []
 
 
 def fetch_baostock_kline(code: str, lookback: int = 750) -> List[list]:
