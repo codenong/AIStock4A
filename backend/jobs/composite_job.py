@@ -16,7 +16,7 @@ from datasource.composite_screener import run_composite_screener
 from datasource.env_loader import load_dotenv_safe
 from datasource.job_run_logger import run_with_job_log
 from jobs.data_audit import audit_data_completeness, print_audit_table
-from datasource.market_screener import get_screener_top_llm
+from datasource.market_screener import get_screener_max_per_industry, get_screener_top_llm
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 
@@ -33,6 +33,7 @@ def main() -> int:
     parser.add_argument("--min-mv", type=float, default=40.0)
     parser.add_argument("--per-track", type=int, default=80, help="Top candidates kept per track before scoring")
     parser.add_argument("--top-llm", type=int, default=get_screener_top_llm(default=30), help="Top N sent to single LLM review (env SCREENER_TOP_LLM)")
+    parser.add_argument("--max-per-industry", type=int, default=get_screener_max_per_industry(default=5), help="Max stocks per industry in Top N (env SCREENER_MAX_PER_INDUSTRY, 0=unlimited)")
     parser.add_argument("--no-llm", action="store_true")
     parser.add_argument("--debug", action="store_true")
     parser.add_argument("--strict", action="store_true", help="Abort if any core layer coverage is below 80%%")
@@ -60,6 +61,7 @@ def main() -> int:
             min_mv_yi=args.min_mv,
             per_track_limit=args.per_track,
             top_llm=args.top_llm,
+            max_per_industry=args.max_per_industry,
             use_llm=not args.no_llm,
             debug=args.debug,
         ),

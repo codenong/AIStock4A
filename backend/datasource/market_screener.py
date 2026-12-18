@@ -90,6 +90,18 @@ def get_screener_top_llm(default: int = 30) -> int:
         return default
 
 
+
+def get_screener_max_per_industry(default: int = 5) -> int:
+    """读取环境变量 SCREENER_MAX_PER_INDUSTRY（默认 5；0 表示不限制，范围 0~50）。"""
+    raw = os.getenv("SCREENER_MAX_PER_INDUSTRY", "").strip()
+    if not raw:
+        return default
+    try:
+        return max(0, min(50, int(raw)))
+    except Exception:
+        return default
+
+
 def _to_float(val: Any) -> Optional[float]:
     if val is None or val == "-" or val == "":
         return None

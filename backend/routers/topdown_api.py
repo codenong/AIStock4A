@@ -445,6 +445,7 @@ def topdown_intersection_run(
 def topdown_composite_run(
     per_track: int = Query(default=80),
     top_llm: Optional[int] = Query(default=None),
+    max_per_industry: Optional[int] = Query(default=None),
     use_llm: int = Query(default=1),
 ) -> Dict[str, Any]:
     root = _resolve_data_root()
@@ -455,6 +456,7 @@ def topdown_composite_run(
             data_root=root,
             per_track_limit=per_track,
             top_llm=top_llm,
+            max_per_industry=max_per_industry,
             use_llm=bool(use_llm),
         ),
         trigger="manual",

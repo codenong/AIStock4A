@@ -35,6 +35,7 @@ from datasource.market_screener import (
     _is_premarket_zero_volume,
     _load_or_fetch_snapshot_list,
     _to_float,
+    get_screener_max_per_industry,
     get_screener_top_llm,
 )
 from datasource.quality_screener import (
@@ -292,6 +293,7 @@ def run_composite_screener(
     min_mv_yi: float = 40.0,
     per_track_limit: int = 80,
     top_llm: Optional[int] = None,
+    max_per_industry: Optional[int] = None,
     use_llm: bool = True,
     force_refresh: bool = False,
     eval_pause_sec: float = 0.0,
@@ -305,6 +307,8 @@ def run_composite_screener(
     """执行三赛道连续打分 + 偏科惩罚选股，并对 Top SCREENER_TOP_LLM 发起唯一 1 次买方 LLM 复核。"""
     if top_llm is None:
         top_llm = get_screener_top_llm(default=30)
+    if max_per_industry is None:
+        max_per_industry = get_screener_max_per_industry(default=5)
     t0 = time.monotonic()
 
     raw_list = _load_or_fetch_snapshot_list(
@@ -472,7 +476,27 @@ def run_composite_screener(
             print(f"[WARN] 以下核心字段覆盖率 < 80%: {', '.join(integrity['missing_fields'])}", file=sys.stderr)
 
     scored_items.sort(key=lambda x: x["total_score"], reverse=True)
-    top_targets = scored_items[:top_llm]
+    if max_per_industry and max_per_industry > 0:
+        top_targets: List[Dict[str, Any]] = []
+        ind_counts: Dict[str, int] = {}
+        overflow: List[Dict[str, Any]] = []
+        for it in scored_items:
+            ik = str(it.get("industry") or "").strip()
+            if ik and ik != "其他" and ind_counts.get(ik, 0) >= max_per_industry:
+                overflow.append(it)
+                continue
+            top_targets.append(it)
+            if ik and ik != "其他":
+                ind_counts[ik] = ind_counts.get(ik, 0) + 1
+            if len(top_targets) >= top_llm:
+                break
+        if len(top_targets) < top_llm:
+            for it in overflow:
+                if len(top_targets) >= top_llm:
+                    break
+                top_targets.append(it)
+    else:
+        top_targets = scored_items[:top_llm]
 
     # 唯一 1 次买方 LLM 复核（仅审 Top SCREENER_TOP_LLM）
     llm_reviewed_count = 0
