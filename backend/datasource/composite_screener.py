@@ -46,6 +46,7 @@ from datasource.quality_screener import (
 )
 from datasource.valuation_engine import (
     evaluate_stock_valuation,
+    fetch_dividend_history,
     fetch_eastmoney_risk_notices,
     fetch_financial_reports,
     infer_valuation_model,
@@ -252,6 +253,39 @@ def compute_total_score(q: float, v: float, f: float) -> float:
     return round(max(0.0, min(100.0, raw)), 2)
 
 
+
+
+def summarize_data_integrity(items: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """统计关键字段完整性覆盖率（百分比），第一时间暴露上游数据缺口。"""
+    n = len(items)
+    if n == 0:
+        return {"total": 0, "coverage_pct": {}, "missing_fields": []}
+    fields = (
+        "price",
+        "pe_ttm",
+        "pb",
+        "pe_percentile",
+        "pb_percentile",
+        "dividend_yield_pct",
+        "avg_amount_20d_yi",
+        "vol_ratio_5_20",
+        "actual_roe_pct",
+        "yoy_profit_growth_pct",
+        "debt_ratio",
+    )
+    cov: Dict[str, float] = {}
+    missing: List[str] = []
+    for f in fields:
+        present = sum(1 for it in items if it.get(f) is not None)
+        pct = round(present / n * 100.0, 1)
+        cov[f] = pct
+        if pct < 80.0:
+            missing.append(f"{f}({pct}%)")
+    real_val = sum(1 for it in items if it.get("valuation_source") == "baostock_real")
+    cov["baostock_real_pepb"] = round(real_val / n * 100.0, 1)
+    return {"total": n, "coverage_pct": cov, "missing_fields": missing}
+
+
 def run_composite_screener(
     *,
     data_root: Optional[Path] = None,
@@ -338,6 +372,14 @@ def run_composite_screener(
             eff_roe = actual_roe if actual_roe is not None else cand.get("implied_roe_pct")
             track = cand.get("track") or "growth"
             div_y = val.get("dividend_yield_pct")
+            if div_y is None and evaluator_fn is None and val.get("price") and float(val["price"]) > 0:
+                try:
+                    dps3 = fetch_dividend_history(val["code"])
+                    if dps3 is not None and float(dps3) > 0:
+                        div_y = round(float(dps3) / float(val["price"]) * 100.0, 2)
+                        val["dividend_yield_pct"] = div_y
+                except Exception:
+                    pass
             turn_v = val.get("turnover_pct") if val.get("turnover_pct") is not None else cand.get("turnover_pct")
             vr520 = val.get("vol_ratio_5_20")
 
@@ -422,8 +464,12 @@ def run_composite_screener(
         if evaluator_fn is None and eval_pause_sec > 0:
             time.sleep(eval_pause_sec + random.uniform(0.0, 0.1))
 
+    integrity = summarize_data_integrity(scored_items)
     if debug:
         print(f"[DEBUG] 硬排雷过滤统计: {json.dumps(stats, ensure_ascii=False)}", file=sys.stderr)
+        print(f"[DEBUG] 数据完整性体检: {json.dumps(integrity, ensure_ascii=False)}", file=sys.stderr)
+        if integrity["missing_fields"]:
+            print(f"[WARN] 以下核心字段覆盖率 < 80%: {', '.join(integrity['missing_fields'])}", file=sys.stderr)
 
     scored_items.sort(key=lambda x: x["total_score"], reverse=True)
     top_targets = scored_items[:top_llm]
@@ -518,6 +564,7 @@ def run_composite_screener(
         "llm_reviewed_count": llm_reviewed_count,
         "pruned_count": len(top_targets) - len(final_items),
         "count": len(final_items),
+        "data_integrity": integrity,
         "items": final_items,
     }
     if data_root is not None:

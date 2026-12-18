@@ -65,7 +65,7 @@ def infer_valuation_model(sector_or_theme: str = "") -> str:
     if any(
         k in text
         for k in (
-            "周期", "航运", "油运", "集运", "造船", "海工", "养殖", "生猪",
+            "周期", "航运", "水上运输", "水运", "油运", "集运", "造船", "海工", "养殖", "生猪",
             "化工", "铜", "铝", "有色", "稀土", "锂", "钨", "锑", "钢铁", "水泥",
         )
     ):
@@ -139,7 +139,7 @@ def fetch_eastmoney_valuation_snapshot(code: str, timeout: float = 6.0) -> Optio
             "price": round(price, 2),
             "pe_ttm": round(pe_ttm, 2) if pe_ttm is not None else None,
             "pb": round(pb, 2) if pb is not None else None,
-            "dividend_yield_pct": dividend_yield_pct,
+                "dividend_yield_pct": dividend_yield_pct,
             "total_mv_yi": round(total_mv_raw / 1e8, 2) if total_mv_raw else None,
             "amount_today_yi": round(amount_today_raw / 1e8, 3) if amount_today_raw is not None else None,
             "turnover_pct": round(turnover_pct, 2) if turnover_pct is not None else None,
@@ -454,7 +454,11 @@ def compute_institutional_odds(
         "pb_percentile": pb_pct,
         "pe_percentile": pe_pct,
         "pe_ttm": pe_ttm,
-        "dividend_yield_pct": dividend_yield_pct,
+        "dividend_yield_pct": (
+            round(float(dividend_yield_pct), 2)
+            if dividend_yield_pct is not None
+            else (round(float(avg_3y_dps) / cur_price * 100.0, 2) if (avg_3y_dps and cur_price > 0) else None)
+        ),
         "price_pos_pct": price_pos_pct,
         "drawdown_from_high_pct": drawdown_from_high_pct,
         "floor_price": floor_price,

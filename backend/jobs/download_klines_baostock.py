@@ -280,6 +280,22 @@ def download_all_klines(
             bs.logout()
         except Exception:
             pass
+    # 同步完成后抽检 kline_cache 的真实 peTTM/pbMRQ 完整性
+    checked, with_pepb = 0, 0
+    for jf in cache_dir.glob("*.json"):
+        checked += 1
+        try:
+            d = json.loads(jf.read_text(encoding="utf-8"))
+            bars = d.get("bars") or []
+            if bars and isinstance(bars[-1], list) and len(bars[-1]) >= 9:
+                with_pepb += 1
+        except Exception:
+            pass
+    stats["cache_files"] = checked
+    stats["with_real_pepb"] = with_pepb
+    if verbose and checked > 0:
+        pct = round(with_pepb / checked * 100.0, 1)
+        print(f"[kline] 数据完整性体检: 缓存 {checked} 只 | 含真实 peTTM/pbMRQ {with_pepb} 只 ({pct}%)", flush=True)
     return stats
 
 
