@@ -15,6 +15,7 @@ from pathlib import Path
 from datasource.composite_screener import run_composite_screener
 from datasource.env_loader import load_dotenv_safe
 from datasource.job_run_logger import run_with_job_log
+from jobs.data_audit import audit_data_completeness, print_audit_table
 from datasource.market_screener import get_screener_top_llm
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
@@ -34,9 +35,23 @@ def main() -> int:
     parser.add_argument("--top-llm", type=int, default=get_screener_top_llm(default=30), help="Top N sent to single LLM review (env SCREENER_TOP_LLM)")
     parser.add_argument("--no-llm", action="store_true")
     parser.add_argument("--debug", action="store_true")
+    parser.add_argument("--strict", action="store_true", help="Abort if any core layer coverage is below 80%%")
     args = parser.parse_args()
 
     root = Path(args.data_root) if args.data_root else _resolve_data_root()
+    audit_rep = audit_data_completeness(root, scope="candidates", save_report=True)
+    if args.debug or audit_rep.get("weak_fields_below_95pct"):
+        print_audit_table(audit_rep)
+    if args.strict:
+        critical_bad = [
+            f"{k}({v}%)"
+            for k, v in (audit_rep.get("coverage_pct") or {}).items()
+            if k in ("universe_industry", "snap_price_mv", "kline_60bars", "fin_latest_quarter", "fin_debt_roe") and v < 80.0
+        ]
+        if critical_bad:
+            print(f"[ERROR] --strict 阻断：关键数据完整度低于 80%: {', '.join(critical_bad)}", file=sys.stderr)
+            return 2
+
     res = run_with_job_log(
         root,
         "composite_job",
