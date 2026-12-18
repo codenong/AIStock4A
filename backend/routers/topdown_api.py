@@ -20,6 +20,7 @@ from fastapi import APIRouter, Query
 
 from datasource.local_data_adapter import load_breadth_from_sentiment
 from datasource.market_screener import get_screener_max_candidates, run_market_screener
+from datasource.composite_screener import run_composite_screener
 from datasource.intersection_screener import run_intersection_screener
 from datasource.job_run_logger import build_job_status_overview, run_with_job_log
 from datasource.quality_screener import run_quality_screener
@@ -318,38 +319,25 @@ def _daily_screener_worker() -> None:
             except Exception as exc:
                 print(f"[WARN] 定时 K线增量同步异常(不阻塞后续扫盘): {exc}", file=sys.stderr, flush=True)
         try:
-            v_res = run_with_job_log(
+            c_res = run_with_job_log(
                 root,
-                "screener_job",
-                lambda: run_market_screener(data_root=root, max_candidates=max_c, use_llm=False, force_refresh=True),
+                "composite_job",
+                lambda: run_composite_screener(data_root=root, use_llm=True, force_refresh=True),
                 trigger="schedule",
-                summary_fn=lambda r: f"扫描 {r.get('scanned_total',0)} -> 初筛 {r.get('prefiltered_count',0)} -> 合格 {r.get('qualified_count',0)} -> Top {len(r.get('items',[]))}",
+                summary_fn=lambda r: (
+                    f"扫描 {r.get('scanned_total',0)} -> 三赛道初筛 {r.get('prefiltered_count',0)} -> "
+                    f"硬排雷后 {r.get('qualified_count',0)} -> 送LLM {r.get('llm_reviewed_count',0)} -> "
+                    f"输出 {r.get('count',0)} 只"
+                ),
             )
-            print(f"[daily-screener] 性价比扫雷完成: 合格 {v_res.get('qualified_count', 0)} 只 -> Top {len(v_res.get('items', []))} 只", file=sys.stderr, flush=True)
-        except Exception as exc:
-            print(f"[WARN] 定时性价比扫雷异常: {exc}", file=sys.stderr, flush=True)
-        try:
-            q_res = run_with_job_log(
-                root,
-                "quality_job",
-                lambda: run_quality_screener(data_root=root, max_candidates=max_c, use_llm=False, force_refresh=False),
-                trigger="schedule",
-                summary_fn=lambda r: f"扫描 {r.get('scanned_total',0)} -> 初筛 {r.get('prefiltered_count',0)} -> 合格 {r.get('qualified_count',0)} -> Top {len(r.get('items',[]))}",
+            print(
+                f"[daily-screener] 三赛道均衡选股完成: 过硬排雷 {c_res.get('qualified_count', 0)} 只 -> "
+                f"LLM复核 {c_res.get('llm_reviewed_count', 0)} 只 -> 最终 {c_res.get('count', 0)} 只",
+                file=sys.stderr,
+                flush=True,
             )
-            print(f"[daily-screener] 好公司筛选完成: 合格 {q_res.get('qualified_count', 0)} 只 -> Top {len(q_res.get('items', []))} 只", file=sys.stderr, flush=True)
         except Exception as exc:
-            print(f"[WARN] 定时好公司筛选异常: {exc}", file=sys.stderr, flush=True)
-        try:
-            i_res = run_with_job_log(
-                root,
-                "intersection_job",
-                lambda: run_intersection_screener(data_root=root, use_llm=True),
-                trigger="schedule",
-                summary_fn=lambda r: f"初步 {r.get('prelim_count',0)} -> LLM复核 {r.get('llm_reviewed_count',0)} -> 淘汰 {r.get('pruned_count',0)} -> 最终 {r.get('count',0)}",
-            )
-            print(f"[daily-screener] 双优交集复核完成: 初步 {i_res.get('prelim_count', 0)} 只 -> LLM {i_res.get('llm_reviewed_count', 0)} 只 -> 最终 {i_res.get('count', 0)} 只", file=sys.stderr, flush=True)
-        except Exception as exc:
-            print(f"[WARN] 定时双优交集复核异常: {exc}", file=sys.stderr, flush=True)
+            print(f"[WARN] 定时三赛道均衡选股异常: {exc}", file=sys.stderr, flush=True)
 
 
 def start_daily_screener_background() -> bool:
@@ -449,5 +437,31 @@ def topdown_intersection_run(
         lambda: run_intersection_screener(data_root=root, top_llm=top_llm, use_llm=bool(use_llm)),
         trigger="manual",
         summary_fn=lambda r: f"初步 {r.get('prelim_count',0)} -> LLM复核 {r.get('llm_reviewed_count',0)} -> 淘汰 {r.get('pruned_count',0)} -> 最终 {r.get('count',0)}",
+    )
+    return {"ok": True, "data": res}
+
+
+@router.post("/composite/run")
+def topdown_composite_run(
+    per_track: int = Query(default=80),
+    top_llm: Optional[int] = Query(default=None),
+    use_llm: int = Query(default=1),
+) -> Dict[str, Any]:
+    root = _resolve_data_root()
+    res = run_with_job_log(
+        root,
+        "composite_job",
+        lambda: run_composite_screener(
+            data_root=root,
+            per_track_limit=per_track,
+            top_llm=top_llm,
+            use_llm=bool(use_llm),
+        ),
+        trigger="manual",
+        summary_fn=lambda r: (
+            f"扫描 {r.get('scanned_total',0)} -> 初筛 {r.get('prefiltered_count',0)} -> "
+            f"硬排雷后 {r.get('qualified_count',0)} -> 送LLM {r.get('llm_reviewed_count',0)} -> "
+            f"输出 {r.get('count',0)} 只"
+        ),
     )
     return {"ok": True, "data": res}

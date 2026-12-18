@@ -79,8 +79,8 @@ def get_screener_max_candidates(default: int = 200) -> int:
         return default
 
 
-def get_screener_top_llm(default: int = 200) -> int:
-    """读取环境变量 SCREENER_TOP_LLM（默认 200，范围 1~500）。"""
+def get_screener_top_llm(default: int = 30) -> int:
+    """读取环境变量 SCREENER_TOP_LLM（默认 30，范围 1~500）。"""
     raw = os.getenv("SCREENER_TOP_LLM", "").strip()
     if not raw:
         return default

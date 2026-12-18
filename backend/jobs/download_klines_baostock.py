@@ -119,6 +119,7 @@ def download_all_klines(
     pause_sec: float = 0.02,
     progress_every: int = 50,
     verbose: bool = True,
+    upgrade_pepb: bool = False,
 ) -> Dict[str, int]:
     root = data_root or _resolve_data_root()
     cache_dir = root / "topdown" / "kline_cache"
@@ -172,7 +173,12 @@ def download_all_klines(
                 if verbose:
                     print(f"[kline] [{idx}/{len(targets)}] {code} {stock_name} SKIP (blacklist: {blacklist[code].get('reason', 'delisted')})", flush=True)
                 continue
-            if cached and not force:
+            needs_pepb_upgrade = False
+            if upgrade_pepb and cached:
+                cbars = cached.get("bars") or []
+                if not cbars or not isinstance(cbars[-1], list) or len(cbars[-1]) < 9:
+                    needs_pepb_upgrade = True
+            if cached and not force and not needs_pepb_upgrade:
                 age_h = (time.time() - float(cached.get("updated_ts") or 0.0)) / 3600.0
                 if age_h < min_age_hours and len(cached.get("bars") or []) >= min(days, 200):
                     stats["skipped"] += 1
@@ -183,7 +189,7 @@ def download_all_klines(
             # 增量起点：若已有足够历史 bar，则从最后一条日期往前重叠 5 天补齐
             start_str = full_start_str
             old_bars: List[list] = []
-            if cached and not force and len(cached.get("bars") or []) >= 60:
+            if cached and not force and not needs_pepb_upgrade and len(cached.get("bars") or []) >= 60:
                 old_bars = cached["bars"]
                 last_dt_str = str(old_bars[-1][0])[:10]
                 try:
@@ -196,7 +202,7 @@ def download_all_klines(
             try:
                 rs = bs.query_history_k_data_plus(
                     bs_code,
-                    "date,open,close,high,low,volume,amount",
+                    "date,open,close,high,low,volume,amount,peTTM,pbMRQ",
                     start_date=start_str,
                     end_date=end_str,
                     frequency="d",
@@ -225,6 +231,8 @@ def download_all_klines(
                                 float(row[4]) if row[4] else 0.0,
                                 (float(row[5]) if row[5] else 0.0) / 100.0,  # 手
                                 float(row[6]) if row[6] else 0.0,  # 元
+                                float(row[7]) if (len(row) > 7 and row[7] not in ("", None)) else None,  # peTTM
+                                float(row[8]) if (len(row) > 8 and row[8] not in ("", None)) else None,  # pbMRQ
                             ]
                         )
                     except Exception:
@@ -287,6 +295,7 @@ def main() -> int:
     parser.add_argument("--include-financials", action="store_true", help="Also download banks/financials/insurance")
     parser.add_argument("--pause", type=float, default=0.02, help="Pause seconds between stocks")
     parser.add_argument("--quiet", action="store_true", help="Only print summary every 50 stocks")
+    parser.add_argument("--upgrade-pepb", action="store_true", help="Re-download cached files missing real peTTM/pbMRQ columns")
     args = parser.parse_args()
 
     codes_list = [x.strip() for x in args.codes.split(",") if x.strip()] if args.codes else None
@@ -301,6 +310,7 @@ def main() -> int:
         skip_financials=not args.include_financials,
         pause_sec=args.pause,
         verbose=not args.quiet,
+        upgrade_pepb=args.upgrade_pepb,
     )
     print(f"[kline] 完成: {json.dumps(stats, ensure_ascii=False)}")
     return 0

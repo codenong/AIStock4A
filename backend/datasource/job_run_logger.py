@@ -34,6 +34,10 @@ JOB_META: Dict[str, Dict[str, str]] = {
         "label": "全市场好公司池 (纯定量)",
         "schedule": "每日 19:00 (接性价比后)",
     },
+    "composite_job": {
+        "label": "三赛道均衡选股 (Q/V/F + AI复核)",
+        "schedule": "每日 19:00 (接K线同步后)",
+    },
     "intersection_job": {
         "label": "双优交集 + AI复核",
         "schedule": "每日 19:00 (接双池后)",

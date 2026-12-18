@@ -227,6 +227,8 @@ def compute_institutional_odds(
     sector_or_theme: str = "",
     name: str = "",
     date: str = "",
+    pe_series_real: Optional[Sequence[float]] = None,
+    pb_series_real: Optional[Sequence[float]] = None,
 ) -> Dict[str, Any]:
     """
     大资金赔率估值核心计算：
@@ -320,22 +322,38 @@ def compute_institutional_odds(
                 "odds_label": "无扣非盈利底锚",
                 "anchor_note": "成长股扣非/归母亏损或微利(PE>120/负)，谨防伪低PE与下杀",
             }
-        pe_series = [c / effective_eps for c in valid_closes] if valid_closes else [eff_pe]
-        pe_p15_raw = max(8.0, _percentile(pe_series, 0.15))
-        pe_floor = min(22.0, pe_p15_raw)
-        pe_p50_raw = max(pe_floor * 1.25, _percentile(pe_series, 0.50))
-        pe_mid = min(38.0, max(pe_floor * 1.25, pe_p50_raw))
+        real_pe_clean = [float(x) for x in (pe_series_real or []) if x is not None and 0 < float(x) <= 150.0]
+        if len(real_pe_clean) >= 30:
+            pe_series = real_pe_clean
+            pe_p15_raw = max(8.0, _percentile(pe_series, 0.15))
+            pe_floor = min(22.0, pe_p15_raw)
+            pe_p50_raw = max(pe_floor * 1.25, _percentile(pe_series, 0.50))
+            pe_mid = min(38.0, max(pe_floor * 1.25, pe_p50_raw))
+            anchor_note = f"真实历史PE15%分位({pe_floor:.1f}x)作底 · 中枢({pe_mid:.1f}x)"
+        else:
+            pe_series = [c / effective_eps for c in valid_closes] if valid_closes else [eff_pe]
+            pe_p15_raw = max(8.0, _percentile(pe_series, 0.15))
+            pe_floor = min(22.0, pe_p15_raw)
+            pe_p50_raw = max(pe_floor * 1.25, _percentile(pe_series, 0.50))
+            pe_mid = min(38.0, max(pe_floor * 1.25, pe_p50_raw))
+            anchor_note = f"扣非去泡沫盈利底(PE {pe_floor:.1f}x) · 中枢(PE {pe_mid:.1f}x)"
         floor_price = effective_eps * pe_floor
         mid_price = effective_eps * pe_mid
-        anchor_note = f"扣非去泡沫盈利底(PE {pe_floor:.1f}x) · 中枢(PE {pe_mid:.1f}x)"
     elif bps and bps > 0 and valid_closes:
         # 强周期/重资产（或亏损成长股兜底）：历史 PB 15% 分位作重置成本底，50% 分位作均值回归中枢
-        pb_series = [c / bps for c in valid_closes]
-        pb_p15 = max(0.6, _percentile(pb_series, 0.15))
-        pb_p50 = max(pb_p15 * 1.20, _percentile(pb_series, 0.50))
+        real_pb_clean = [float(x) for x in (pb_series_real or []) if x is not None and 0 < float(x) <= 20.0]
+        if len(real_pb_clean) >= 30:
+            pb_series = real_pb_clean
+            pb_p15 = max(0.5, _percentile(pb_series, 0.15))
+            pb_p50 = max(pb_p15 * 1.20, _percentile(pb_series, 0.50))
+            anchor_note = f"真实历史PB15%分位({pb_p15:.2f}x)作底 · 中枢({pb_p50:.2f}x)"
+        else:
+            pb_series = [c / bps for c in valid_closes]
+            pb_p15 = max(0.6, _percentile(pb_series, 0.15))
+            pb_p50 = max(pb_p15 * 1.20, _percentile(pb_series, 0.50))
+            anchor_note = f"PB15%分位({pb_p15:.2f}x)作底 · 中枢PB({pb_p50:.2f}x)"
         floor_price = bps * pb_p15
         mid_price = bps * pb_p50
-        anchor_note = f"PB15%分位({pb_p15:.2f}x)作底 · 中枢PB({pb_p50:.2f}x)"
     else:
         # 纯价格分位兜底
         floor_price = p15
@@ -410,19 +428,31 @@ def compute_institutional_odds(
             odds_tier = "LOW_ODDS"
             odds_label = "赔率偏低"
 
+    real_pe_hist = [float(x) for x in (pe_series_real or []) if x is not None and 0 < float(x) <= 150.0]
+    real_pb_hist = [float(x) for x in (pb_series_real or []) if x is not None and 0 < float(x) <= 20.0]
+    pe_pct = None
+    if pe_ttm is not None and float(pe_ttm) > 0 and len(real_pe_hist) >= 30:
+        pe_pct = round(sum(1 for x in real_pe_hist if x <= float(pe_ttm)) / len(real_pe_hist) * 100.0, 1)
+
     pb_pct = None
-    if bps and bps > 0 and valid_closes and pb is not None:
+    if pb is not None and float(pb) > 0 and len(real_pb_hist) >= 30:
+        pb_pct = round(sum(1 for x in real_pb_hist if x <= float(pb)) / len(real_pb_hist) * 100.0, 1)
+    elif bps and bps > 0 and valid_closes and pb is not None:
         pb_vals = [c / bps for c in valid_closes]
         pb_pct = round(sum(1 for x in pb_vals if x <= pb) / len(pb_vals) * 100.0, 1)
+
+    val_src = "baostock_real" if (len(real_pe_hist) >= 30 or len(real_pb_hist) >= 30) else "synthetic"
 
     return {
         "code": normalize_ashare_code(code),
         "name": name,
         "date": date or datetime.now(timezone.utc).strftime("%Y-%m-%d"),
         "valuation_model": model,
+        "valuation_source": val_src,
         "price": round(cur_price, 2),
         "pb": pb,
         "pb_percentile": pb_pct,
+        "pe_percentile": pe_pct,
         "pe_ttm": pe_ttm,
         "dividend_yield_pct": dividend_yield_pct,
         "price_pos_pct": price_pos_pct,
@@ -1413,6 +1443,8 @@ def evaluate_stock_valuation(
         sector_or_theme=sector_or_theme,
         name=name or str(snap.get("name") or ""),
         date=date,
+        pe_series_real=[b[7] for b in bars if len(b) >= 8 and b[7] is not None] if bars else None,
+        pb_series_real=[b[8] for b in bars if len(b) >= 9 and b[8] is not None] if bars else None,
     )
     if res:
         if snap.get("total_mv_yi") is not None:
@@ -1474,6 +1506,13 @@ def evaluate_stock_valuation(
             res["avg_amount_5d_yi"] = avg_amount_5d_yi
         if vol_ratio_5_20 is not None:
             res["vol_ratio_5_20"] = vol_ratio_5_20
+        if len(close_list) >= 30:
+            c120 = close_list[-120:]
+            rets = [(c120[i] / c120[i - 1] - 1.0) for i in range(1, len(c120)) if c120[i - 1] > 0]
+            if len(rets) >= 20:
+                mu = sum(rets) / len(rets)
+                var = sum((r - mu) ** 2 for r in rets) / len(rets)
+                res["vol_120d_pct"] = round(math.sqrt(var) * math.sqrt(252.0) * 100.0, 2)
         if turnover_pct is not None:
             res["turnover_pct"] = round(float(turnover_pct), 2)
         if liquidity_tier is not None:
