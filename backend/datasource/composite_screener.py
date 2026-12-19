@@ -218,6 +218,9 @@ def compute_value_score(
     pct: Optional[float]
     if track == "growth" or odds_tier == "BOOM_PB_DISTORTED":
         pct = pe_percentile if pe_percentile is not None else pb_percentile
+    elif track == "cyclical" and pe_percentile is not None and pb_percentile is not None:
+        # 周期股当期有正盈利时，取 PE/PB 历史分位均值（防高ROE盈利修复被纯PB分位误杀，也防纯PE追景气顶）
+        pct = 0.5 * float(pe_percentile) + 0.5 * float(pb_percentile)
     else:
         pct = pb_percentile if pb_percentile is not None else pe_percentile
 
