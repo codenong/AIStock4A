@@ -726,7 +726,78 @@
       _scheduleNext5MinRefresh();
       document.addEventListener("visibilitychange", () => {
         if (!document.hidden && Date.now() - _lastRefreshAt >= AUTO_REFRESH_MS) {
-          async function triggerScreenerRun() {
+          loadOverview();
+        }
+        _scheduleNext5MinRefresh();
+      });
+    }
+
+    async function removePoolItem(code, poolType) {
+      try {
+        const res = await fetch(`/api/topdown/pool/remove?code=${encodeURIComponent(code)}&pool_type=${encodeURIComponent(poolType)}`, { method: "POST" });
+        if (res.ok) await loadOverview();
+      } catch (e) {
+        console.error("移除失败:", e);
+      }
+    }
+
+    async function loadOverview() {
+      try {
+        const res = await fetch("/api/topdown/overview", { cache: "no-store" });
+        if (!res.ok) throw new Error("接口未挂载 (" + res.status + ")，请确认已在 backend/main.py 挂载 topdown_router");
+        const json = await res.json();
+        renderAll(json.data);
+        _lastRefreshAt = Date.now();
+        _updateRefreshBadge();
+      } catch (e) {
+        document.getElementById("regimeBanner").innerHTML = `<span style="color:var(--red)">${e.message}</span>`;
+      }
+    }
+
+    async function triggerRun(dryRun) {
+      const msg = document.getElementById("statusMsg");
+      msg.textContent = dryRun ? "正在干跑预览..." : "正在强制运行...";
+      try {
+        const forceFlag = dryRun ? 0 : 1;
+        const res = await fetch(`/api/topdown/run?dry_run=${dryRun}&force=${forceFlag}`, { method: "POST" });
+        const json = await res.json();
+        msg.textContent = `完成 (${json.data.date} · 白名单 ${json.data.whitelist_count} · 预案 ${json.data.next_day_plans_created})`;
+        await loadOverview();
+      } catch (e) {
+        msg.textContent = "运行失败: " + e.message;
+      }
+    }
+
+    async function triggerValuationRun() {
+      const msg = document.getElementById("statusMsg");
+      msg.textContent = "正在更新大资金赔率估值...";
+      try {
+        const res = await fetch("/api/topdown/valuation/run", { method: "POST" });
+        const json = await res.json();
+        const d = json.data || {};
+        msg.textContent = `估值已更新 (${d.count || 0} 只标的)`;
+        await loadOverview();
+      } catch (e) {
+        msg.textContent = "估值更新失败: " + e.message;
+      }
+    }
+
+    async function triggerHourlyWatch() {
+      const msg = document.getElementById("statusMsg");
+      msg.textContent = "正在巡检分级观察事件时间线...";
+      try {
+        const res = await fetch("/api/topdown/hourly-watch", { method: "POST" });
+        const json = await res.json();
+        const d = json.data || {};
+        msg.textContent = `巡检完成 (检查 ${d.checked||0} · 新进展 ${d.new_news_events||0} · 重估 ${d.analyzed_events||0})`;
+        await loadOverview();
+      } catch (e) {
+        msg.textContent = "巡检失败: " + e.message;
+      }
+    }
+
+
+    async function triggerScreenerRun() {
       const msg = document.getElementById("statusMsg");
       msg.textContent = "正在执行全市场三层性价比扫雷...";
       try {
@@ -832,75 +903,6 @@
       }
     }
 
-    loadOverview();
-        }
-        _scheduleNext5MinRefresh();
-      });
-    }
-
-    async function removePoolItem(code, poolType) {
-      try {
-        const res = await fetch(`/api/topdown/pool/remove?code=${encodeURIComponent(code)}&pool_type=${encodeURIComponent(poolType)}`, { method: "POST" });
-        if (res.ok) await loadOverview();
-      } catch (e) {
-        console.error("移除失败:", e);
-      }
-    }
-
-    async function loadOverview() {
-      try {
-        const res = await fetch("/api/topdown/overview", { cache: "no-store" });
-        if (!res.ok) throw new Error("接口未挂载 (" + res.status + ")，请确认已在 backend/main.py 挂载 topdown_router");
-        const json = await res.json();
-        renderAll(json.data);
-        _lastRefreshAt = Date.now();
-        _updateRefreshBadge();
-      } catch (e) {
-        document.getElementById("regimeBanner").innerHTML = `<span style="color:var(--red)">${e.message}</span>`;
-      }
-    }
-
-    async function triggerRun(dryRun) {
-      const msg = document.getElementById("statusMsg");
-      msg.textContent = dryRun ? "正在干跑预览..." : "正在强制运行...";
-      try {
-        const forceFlag = dryRun ? 0 : 1;
-        const res = await fetch(`/api/topdown/run?dry_run=${dryRun}&force=${forceFlag}`, { method: "POST" });
-        const json = await res.json();
-        msg.textContent = `完成 (${json.data.date} · 白名单 ${json.data.whitelist_count} · 预案 ${json.data.next_day_plans_created})`;
-        await loadOverview();
-      } catch (e) {
-        msg.textContent = "运行失败: " + e.message;
-      }
-    }
-
-    async function triggerValuationRun() {
-      const msg = document.getElementById("statusMsg");
-      msg.textContent = "正在更新大资金赔率估值...";
-      try {
-        const res = await fetch("/api/topdown/valuation/run", { method: "POST" });
-        const json = await res.json();
-        const d = json.data || {};
-        msg.textContent = `估值已更新 (${d.count || 0} 只标的)`;
-        await loadOverview();
-      } catch (e) {
-        msg.textContent = "估值更新失败: " + e.message;
-      }
-    }
-
-    async function triggerHourlyWatch() {
-      const msg = document.getElementById("statusMsg");
-      msg.textContent = "正在巡检分级观察事件时间线...";
-      try {
-        const res = await fetch("/api/topdown/hourly-watch", { method: "POST" });
-        const json = await res.json();
-        const d = json.data || {};
-        msg.textContent = `巡检完成 (检查 ${d.checked||0} · 新进展 ${d.new_news_events||0} · 重估 ${d.analyzed_events||0})`;
-        await loadOverview();
-      } catch (e) {
-        msg.textContent = "巡检失败: " + e.message;
-      }
-    }
 
     loadOverview();
   </script>
