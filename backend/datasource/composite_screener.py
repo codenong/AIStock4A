@@ -287,6 +287,104 @@ def summarize_data_integrity(items: List[Dict[str, Any]]) -> Dict[str, Any]:
     return {"total": n, "coverage_pct": cov, "missing_fields": missing}
 
 
+
+
+def merge_intersection_pools(
+    td_dir: Path,
+    fresh_items: List[Dict[str, Any]],
+    *,
+    today: Optional[str] = None,
+    days_3m: int = 90,
+    days_6m: int = 180,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """
+    合并历史双优交集到两个持久观察池，防止新一轮运行覆盖旧标的：
+    - pool_3m (3个月池): last_seen_date 距今 <= 90 天（含本期最新命中）
+    - pool_6m (6个月池): last_seen_date 距今 91 ~ 180 天
+    - 超过 180 天未再出现则自然过期
+    返回 (latest_fresh_items, pool_3m, pool_6m)
+    """
+    today_str = today or datetime.now().strftime("%Y-%m-%d")
+    today_dt = datetime.strptime(today_str, "%Y-%m-%d")
+
+    prev_map: Dict[str, Dict[str, Any]] = {}
+    out_path = Path(td_dir) / "screener_intersection.json"
+    if out_path.exists():
+        try:
+            old_payload = json.loads(out_path.read_text(encoding="utf-8")) or {}
+            for key in ("pool_6m", "pool_3m", "items"):
+                for it in (old_payload.get(key) or []):
+                    c = str(it.get("code") or "")
+                    if c:
+                        prev_map[c] = dict(it)
+        except Exception:
+            pass
+
+    fresh_codes = set()
+    fresh_out: List[Dict[str, Any]] = []
+    for raw in fresh_items:
+        code = str(raw.get("code") or "")
+        if not code:
+            continue
+        fresh_codes.add(code)
+        item = dict(raw)
+        old = prev_map.get(code)
+        if old:
+            item["first_seen_date"] = old.get("first_seen_date") or today_str
+            # 同一天重复跑不重复累加 seen_count
+            if old.get("last_seen_date") == today_str:
+                item["seen_count"] = max(1, int(old.get("seen_count") or 1))
+            else:
+                item["seen_count"] = int(old.get("seen_count") or 1) + 1
+        else:
+            item["first_seen_date"] = today_str
+            item["seen_count"] = 1
+        item["last_seen_date"] = today_str
+        item["days_since_last_seen"] = 0
+        item["is_fresh"] = True
+        fresh_out.append(item)
+
+    pool_3m: List[Dict[str, Any]] = list(fresh_out)
+    pool_6m: List[Dict[str, Any]] = []
+
+    for code, old in prev_map.items():
+        if code in fresh_codes:
+            continue
+        last_str = str(old.get("last_seen_date") or old.get("first_seen_date") or today_str)[:10]
+        try:
+            age_days = max(0, (today_dt - datetime.strptime(last_str, "%Y-%m-%d")).days)
+        except Exception:
+            age_days = 0
+        item = dict(old)
+        item["first_seen_date"] = old.get("first_seen_date") or last_str
+        item["last_seen_date"] = last_str
+        item["seen_count"] = max(1, int(old.get("seen_count") or 1))
+        item["days_since_last_seen"] = age_days
+        item["is_fresh"] = False
+        if age_days <= days_3m:
+            pool_3m.append(item)
+        elif age_days <= days_6m:
+            pool_6m.append(item)
+
+    def _sort_key(x: Dict[str, Any]):
+        return (
+            bool(x.get("is_fresh")),
+            x.get("quality_tier") == "核心优质",
+            not bool(x.get("growth_decelerating")),
+            float(x.get("total_score") if x.get("total_score") is not None else (x.get("quality_score") or 0.0)),
+        )
+
+    pool_3m.sort(key=_sort_key, reverse=True)
+    pool_6m.sort(
+        key=lambda x: (
+            -int(x.get("days_since_last_seen") or 0),
+            float(x.get("total_score") if x.get("total_score") is not None else (x.get("quality_score") or 0.0)),
+        ),
+        reverse=True,
+    )
+    return fresh_out, pool_3m, pool_6m
+
+
 def run_composite_screener(
     *,
     data_root: Optional[Path] = None,
@@ -577,6 +675,13 @@ def run_composite_screener(
         reverse=True,
     )
 
+    pool_3m: List[Dict[str, Any]] = []
+    pool_6m: List[Dict[str, Any]] = []
+    saved_items = final_items
+    if data_root is not None:
+        td_dir = Path(data_root) / "topdown"
+        saved_items, pool_3m, pool_6m = merge_intersection_pools(td_dir, final_items)
+
     payload = {
         "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "elapsed_sec": round(time.monotonic() - t0, 1),
@@ -587,9 +692,13 @@ def run_composite_screener(
         "prelim_count": len(top_targets),
         "llm_reviewed_count": llm_reviewed_count,
         "pruned_count": len(top_targets) - len(final_items),
-        "count": len(final_items),
+        "count": len(saved_items),
+        "pool_3m_count": len(pool_3m),
+        "pool_6m_count": len(pool_6m),
         "data_integrity": integrity,
-        "items": final_items,
+        "items": saved_items,
+        "pool_3m": pool_3m,
+        "pool_6m": pool_6m,
     }
     if data_root is not None:
         out_path = Path(data_root) / "topdown" / "screener_intersection.json"

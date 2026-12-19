@@ -198,6 +198,11 @@
         <span>🎯 双优交集 · 重点观察（好公司 × 性价比 · 可左侧分批网格）<span id="interMeta" style="font-size:12px;color:var(--muted);font-weight:400;margin-left:8px;"></span></span>
         <span id="interCount" class="badge badge-green">0</span>
       </h2>
+      <div class="tabs" id="interTabs" style="margin-bottom:10px;">
+        <button class="tab active" data-ipool="items" onclick="switchInterPool('items')">本期命中 (<span id="interTabFresh">0</span>)</button>
+        <button class="tab" data-ipool="pool_3m" onclick="switchInterPool('pool_3m')">3个月观察池 (<span id="interTab3m">0</span>)</button>
+        <button class="tab" data-ipool="pool_6m" onclick="switchInterPool('pool_6m')">6个月观察池 (<span id="interTab6m">0</span>)</button>
+      </div>
       <div id="interList"></div>
     </div>
 
@@ -231,6 +236,7 @@
 
   <script>
     let currentTier = "short";
+    let currentInterPool = "items";
     let cachedData = null;
 
     function badgeForRegime(status) {
@@ -584,30 +590,7 @@
         `;
       }).join("") : '<div class="empty">暂无任务记录</div>';
 
-      const inter = data.screener_intersection || {};
-      const interItems = inter.items || [];
-      document.getElementById("interCount").textContent = interItems.length;
-      document.getElementById("interMeta").textContent = inter.updated_at ? `更新于 ${inter.updated_at}` : '';
-      document.getElementById("interList").innerHTML = interItems.length ? interItems.map(x => {
-        const qBadge = x.quality_tier === '核心优质'
-          ? '<span class="badge badge-green">🌟 核心优质</span>'
-          : (x.quality_tier ? `<span class="badge badge-amber">${x.quality_tier}</span>` : '');
-        const matchBadge = `<span class="badge badge-blue">${x.match_type || '双优交集'}</span>`;
-        const decelBadge = x.growth_decelerating ? `<span class="badge badge-amber" title="${x.growth_decel_note || '最新期利润同比增速较上期明显回落'}">⚠️ 增速降档</span>` : '';
-        const totalBadge = x.total_score != null ? `<span class="badge badge-blue" title="质地 Q=${x.quality_score ?? '-'} / 性价比 V=${x.value_score ?? '-'} / 流动性 F=${x.flow_score ?? '-'}">总分 ${x.total_score} (Q${Math.round(x.quality_score||0)}/V${Math.round(x.value_score||0)}/F${Math.round(x.flow_score||0)})</span>` : '';
-        const oddsTxt = x.odds != null ? `赔率 ${x.odds}:1` : (x.odds_label || x.odds_tier || '');
-        return `
-          <div class="item-card open" style="border-color: rgba(16, 185, 129, 0.45);">
-            <div class="item-head">
-              <span class="item-title">${x.name} (${x.code}) <span style="font-size:12px;color:var(--muted);font-weight:400;">· ${x.industry || '-'}</span></span>
-              <div>${matchBadge} ${totalBadge} ${qBadge} ${decelBadge} <span class="badge badge-green">${oddsTxt}</span></div>
-            </div>
-            <div class="item-meta">现价 ${x.price ?? '-'} · ROE ${x.actual_roe_pct ?? x.implied_roe_pct ?? '-'}% · 净利同比 ${x.yoy_profit_growth_pct != null ? x.yoy_profit_growth_pct + '%' : '-'}${x.growth_decel_note ? ' · <span style="color:#fcd34d;">' + x.growth_decel_note + '</span>' : ''} · 负债率 ${x.debt_ratio != null ? x.debt_ratio + '%' : '-'} · 20日均额 ${x.avg_amount_20d_yi ?? '-'}亿</div>
-            ${x.grid_note ? `<div class="item-meta" style="color:#86efac;">${x.grid_note}</div>` : ''}
-            ${(x.moat_logic || x.profit_purity) ? `<div class="item-meta" style="color:#cbd5e1;">${x.moat_logic ? '壁垒: ' + x.moat_logic : ''}${x.moat_logic && x.profit_purity ? ' ｜ ' : ''}${x.profit_purity ? '盈利纯度: ' + x.profit_purity : ''}</div>` : ''}
-          </div>
-        `;
-      }).join("") : '<div class="empty">暂无同时满足“好公司 × 性价比”的交集标的（请先分别运行“🏆 好公司筛选”与“🔍 全市场性价比扫雷”）</div>';
+      renderInterList();
 
       const ql = data.quality_screener || {};
       const qlItems = ql.items || [];
@@ -783,6 +766,56 @@
       } catch (e) {
         msg.textContent = "双优交集复核失败: " + e.message;
       }
+    }
+
+    function switchInterPool(poolKey) {
+      currentInterPool = poolKey;
+      document.querySelectorAll("#interTabs .tab").forEach(b => {
+        b.classList.toggle("active", b.dataset.ipool === poolKey);
+      });
+      renderInterList();
+    }
+
+    function renderInterList() {
+      const data = cachedData || {};
+      const inter = data.screener_intersection || {};
+      const freshArr = inter.items || [];
+      const p3m = inter.pool_3m || freshArr;
+      const p6m = inter.pool_6m || [];
+      const elFresh = document.getElementById("interTabFresh");
+      const el3m = document.getElementById("interTab3m");
+      const el6m = document.getElementById("interTab6m");
+      if (elFresh) elFresh.textContent = freshArr.length;
+      if (el3m) el3m.textContent = p3m.length;
+      if (el6m) el6m.textContent = p6m.length;
+
+      const interItems = currentInterPool === "pool_3m" ? p3m : (currentInterPool === "pool_6m" ? p6m : freshArr);
+      document.getElementById("interCount").textContent = interItems.length;
+      document.getElementById("interMeta").textContent = inter.updated_at ? `更新于 ${inter.updated_at}` : '';
+      document.getElementById("interList").innerHTML = interItems.length ? interItems.map(x => {
+        const qBadge = x.quality_tier === '核心优质'
+          ? '<span class="badge badge-green">🌟 核心优质</span>'
+          : (x.quality_tier ? `<span class="badge badge-amber">${x.quality_tier}</span>` : '');
+        const matchBadge = `<span class="badge badge-blue">${x.match_type || '双优交集'}</span>`;
+        const totalBadge = x.total_score != null ? `<span class="badge badge-blue" title="质地 Q=${x.quality_score ?? '-'} / 性价比 V=${x.value_score ?? '-'} / 流动性 F=${x.flow_score ?? '-'}">总分 ${x.total_score} (Q${Math.round(x.quality_score||0)}/V${Math.round(x.value_score||0)}/F${Math.round(x.flow_score||0)})</span>` : '';
+        const decelBadge = x.growth_decelerating ? `<span class="badge badge-amber" title="${x.growth_decel_note || '最新期利润同比增速较上期明显回落'}">⚠️ 增速降档</span>` : '';
+        const ageBadge = x.is_fresh
+          ? `<span class="badge badge-green">🆕 本期命中${x.seen_count > 1 ? ' ×' + x.seen_count : ''}</span>`
+          : (x.days_since_last_seen != null ? `<span class="badge badge-blue" title="首次 ${x.first_seen_date || '-'} / 最近 ${x.last_seen_date || '-'}">距今 ${x.days_since_last_seen}天 · 命中${x.seen_count || 1}次</span>` : '');
+        const oddsTxt = x.odds != null ? `赔率 ${x.odds}:1` : (x.odds_label || x.odds_tier || '');
+        const dateNote = (x.first_seen_date || x.last_seen_date) ? ` · 入池 ${x.first_seen_date || '-'} ~ ${x.last_seen_date || '-'}` : '';
+        return `
+          <div class="item-card open" style="border-color: rgba(16, 185, 129, 0.45);">
+            <div class="item-head">
+              <span class="item-title">${x.name} (${x.code}) <span style="font-size:12px;color:var(--muted);font-weight:400;">· ${x.industry || '-'}</span></span>
+              <div>${ageBadge} ${matchBadge} ${totalBadge} ${qBadge} ${decelBadge} <span class="badge badge-green">${oddsTxt}</span><button class="btn-secondary" style="padding:1px 6px;font-size:11px;margin-left:6px;" onclick="removePoolItem('${x.code}','intersection')" title="手动移除">✕</button></div>
+            </div>
+            <div class="item-meta">现价 ${x.price ?? '-'} · ROE ${x.actual_roe_pct ?? x.implied_roe_pct ?? '-'}% · 净利同比 ${x.yoy_profit_growth_pct != null ? x.yoy_profit_growth_pct + '%' : '-'}${x.growth_decel_note ? ' · <span style="color:#fcd34d;">' + x.growth_decel_note + '</span>' : ''} · 负债率 ${x.debt_ratio != null ? x.debt_ratio + '%' : '-'} · 20日均额 ${x.avg_amount_20d_yi ?? '-'}亿${dateNote}</div>
+            ${x.grid_note ? `<div class="item-meta" style="color:#86efac;">${x.grid_note}</div>` : ''}
+            ${(x.moat_logic || x.profit_purity) ? `<div class="item-meta" style="color:#cbd5e1;">${x.moat_logic ? '壁垒: ' + x.moat_logic : ''}${x.moat_logic && x.profit_purity ? ' ｜ ' : ''}${x.profit_purity ? '盈利纯度: ' + x.profit_purity : ''}</div>` : ''}
+          </div>
+        `;
+      }).join("") : '<div class="empty">当前观察池暂无标的</div>';
     }
 
     async function triggerCompositeRun() {

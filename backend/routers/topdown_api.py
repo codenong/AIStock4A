@@ -78,7 +78,7 @@ def get_overview_payload(data_root: Optional[Path] = None) -> Dict[str, Any]:
     negative_impacts = _read_json(td_dir / "negative_impacts.json", [])
     market_screener = _read_json(td_dir / "market_screener.json", {"updated_at": "", "items": []})
     quality_screener = _read_json(td_dir / "quality_screener.json", {"updated_at": "", "items": []})
-    screener_intersection = _read_json(td_dir / "screener_intersection.json", {"updated_at": "", "count": 0, "items": []})
+    screener_intersection = _read_json(td_dir / "screener_intersection.json", {"updated_at": "", "count": 0, "items": [], "pool_3m": [], "pool_6m": []})
 
     # 计算当前全局市场闸门状态
     valuations_map = load_valuations_map(td_dir / "valuations.json")
@@ -165,6 +165,27 @@ def remove_pool_item(code: str, pool_type: str = "all", data_root: Optional[Path
             if len(new_negs) < len(negs):
                 removed = True
                 neg_path.write_text(json.dumps(new_negs, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    if pool_type in ("intersection", "pool_3m", "pool_6m", "all"):
+        ip_path = td_dir / "screener_intersection.json"
+        idata = _read_json(ip_path, {})
+        if isinstance(idata, dict) and idata:
+            changed = False
+            for k in ("items", "pool_3m", "pool_6m"):
+                if pool_type in ("pool_3m", "pool_6m") and k != pool_type and k != "items":
+                    continue
+                arr = idata.get(k)
+                if isinstance(arr, list):
+                    new_arr = [x for x in arr if str(x.get("code") or "").lower() != target]
+                    if len(new_arr) < len(arr):
+                        idata[k] = new_arr
+                        removed = True
+                        changed = True
+            if changed:
+                idata["count"] = len(idata.get("items") or [])
+                idata["pool_3m_count"] = len(idata.get("pool_3m") or [])
+                idata["pool_6m_count"] = len(idata.get("pool_6m") or [])
+                ip_path.write_text(json.dumps(idata, ensure_ascii=False, indent=2), encoding="utf-8")
 
     return {"ok": True, "removed": removed, "code": code, "pool_type": pool_type}
 

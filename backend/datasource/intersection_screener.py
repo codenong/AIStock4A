@@ -18,6 +18,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from datasource.global_market_fetcher import OpenAICompatibleLLMClient, normalize_ashare_code
 from datasource.global_signals import GlobalTheme, search_global_news
+from datasource.composite_screener import merge_intersection_pools
 from datasource.market_screener import get_screener_top_llm
 from datasource.quality_screener import (
     QUALITY_SYSTEM_PROMPT,
@@ -201,14 +202,19 @@ def run_intersection_screener(
         reverse=True,
     )
 
+    saved_items, pool_3m, pool_6m = merge_intersection_pools(td_dir, final_items)
     payload = {
         "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "elapsed_sec": round(time.monotonic() - t0, 1),
         "prelim_count": len(prelim),
         "llm_reviewed_count": llm_reviewed_count,
         "pruned_count": len(prelim) - len(final_items),
-        "count": len(final_items),
-        "items": final_items,
+        "count": len(saved_items),
+        "pool_3m_count": len(pool_3m),
+        "pool_6m_count": len(pool_6m),
+        "items": saved_items,
+        "pool_3m": pool_3m,
+        "pool_6m": pool_6m,
     }
     out_path = td_dir / "screener_intersection.json"
     out_path.parent.mkdir(parents=True, exist_ok=True)
