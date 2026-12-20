@@ -312,6 +312,64 @@ def _seconds_until_daily_time(target_hhmm: str = "19:00", now: Optional[datetime
     return max(1.0, (target - current).total_seconds())
 
 
+
+def _load_trade_calendar_year(year: int, data_root: Path) -> Optional[Dict[str, bool]]:
+    """按年缓存 Baostock A 股交易日历（data/topdown/trade_calendar_YYYY.json），每年最多查 1 次。"""
+    cache_path = Path(data_root) / "topdown" / f"trade_calendar_{year}.json"
+    if cache_path.exists():
+        try:
+            raw = json.loads(cache_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and raw:
+                return raw
+        except Exception:
+            pass
+    try:
+        import baostock as bs  # type: ignore
+
+        lg = bs.login()
+        if getattr(lg, "error_code", "1") != "0":
+            return None
+        try:
+            rs = bs.query_trade_dates(start_date=f"{year}-01-01", end_date=f"{year}-12-31")
+            if getattr(rs, "error_code", "") != "0":
+                return None
+            cal: Dict[str, bool] = {}
+            while rs.next():
+                row = rs.get_row_data()
+                if len(row) >= 2 and row[0]:
+                    cal[str(row[0])[:10]] = str(row[1]) == "1"
+            if cal:
+                cache_path.parent.mkdir(parents=True, exist_ok=True)
+                cache_path.write_text(json.dumps(cal, ensure_ascii=False), encoding="utf-8")
+                return cal
+        finally:
+            try:
+                bs.logout()
+            except Exception:
+                pass
+    except Exception:
+        return None
+    return None
+
+
+def _is_ashare_trading_day(dt: datetime, data_root: Path) -> tuple[bool, str]:
+    """
+    判断给定日期是否为 A 股交易日（仅由定时调度调用方使用，不影响 CLI 手动运行）：
+    1. 周末直接判定为非交易日（零网络请求）；
+    2. 工作日查询年度缓存的 Baostock 交易日历避开法定节假日；
+    3. 若日历查询失败则安全放行，避免误跳过真实交易日。
+    """
+    date_str = dt.strftime("%Y-%m-%d")
+    if dt.weekday() >= 5:
+        return False, f"周末({date_str})"
+    cal = _load_trade_calendar_year(dt.year, data_root)
+    if cal and date_str in cal:
+        if cal[date_str]:
+            return True, f"交易日({date_str})"
+        return False, f"法定节假日休市({date_str})"
+    return True, f"工作日放行({date_str}, 日历暂不可用)"
+
+
 def _daily_screener_worker() -> None:
     target_hhmm = os.getenv("DAILY_SCREENER_TIME", "19:00").strip() or "19:00"
     while True:
@@ -324,8 +382,17 @@ def _daily_screener_worker() -> None:
         )
         time.sleep(wait_sec)
         root = _resolve_data_root()
+        now_dt = datetime.now()
+        is_td, td_reason = _is_ashare_trading_day(now_dt, root)
+        if not is_td:
+            print(
+                f"[daily-screener] {now_dt.strftime('%Y-%m-%d %H:%M:%S')} 非交易日跳过定时扫盘: {td_reason}",
+                file=sys.stderr,
+                flush=True,
+            )
+            continue
         max_c = get_screener_max_candidates()
-        print(f"[daily-screener] {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} 开始执行每日盘后 K线增量同步 + 双池扫描 + 交集复核 (max_candidates={max_c})...", file=sys.stderr, flush=True)
+        print(f"[daily-screener] {now_dt.strftime('%Y-%m-%d %H:%M:%S')} 开始执行每日盘后 K线增量同步 + 三赛道均衡选股 + AI复核 (max_candidates={max_c})...", file=sys.stderr, flush=True)
         sync_enabled = os.getenv("DAILY_KLINE_SYNC_ENABLED", "1").strip().lower() not in ("0", "false", "no")
         if sync_enabled:
             try:
