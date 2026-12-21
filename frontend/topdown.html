@@ -106,9 +106,11 @@
         <button class="btn" onclick="triggerQualityRun()" title="全市场纯定量筛选高ROE+正增长+低负债好公司">🏆 好公司筛选</button>
         <button class="btn" onclick="triggerCompositeRun()" title="三赛道连续打分(Q/V/F + 偏科惩罚) + Top 30 单次买方 AI 复核">⚖️ 三赛道均衡选股</button>
         <button class="btn" onclick="triggerIntersectionRun()" title="仅对双池交集标的执行 1 次买方 LLM 复核与淘汰">🎯 双优交集复核</button>
+        <!--
         <button class="btn" onclick="triggerRun(1)">干跑预览</button>
         <button class="btn btn-primary" onclick="triggerRun(0)">强制运行一次</button>
-        <button id="refreshBtn" class="btn" onclick="manualRefresh()" title="强制开启整点5分钟自动刷新，点击立即刷新">🔄 立即刷新 (最后刷新: <span id="lastRefreshMsg">--:--:--</span>)</button>
+        -->
+        <button id="refreshBtn" class="btn" onclick="manualRefresh()" title="强制开启整点5分钟自动刷新，点击立即刷新">🔄最后刷新: <span id="lastRefreshMsg">--:--:--</span></button>
         <span id="statusMsg" class="toast"></span>
       </div>
     </div>
@@ -703,12 +705,12 @@
 
     function _scheduleNext5MinRefresh() {
       if (_autoRefreshTimer) clearTimeout(_autoRefreshTimer);
-      const delay = msUntilNext5MinBoundary();
-      _autoRefreshTimer = setTimeout(async () => {
-        if (!document.hidden) {
-          await loadOverview();
-        }
+      // 按 1 秒后的时间计算，避免定时器提前几毫秒触发时在同一整点刷新两次
+      const delay = msUntilNext5MinBoundary(new Date(Date.now() + 1000)) + 1000;
+      _autoRefreshTimer = setTimeout(() => {
+        // 先排下一次，某次请求卡住也不会中断定时链
         _scheduleNext5MinRefresh();
+        if (!document.hidden) loadOverview();
       }, delay);
     }
 
@@ -905,6 +907,7 @@
 
 
     loadOverview();
+    initAutoRefresh();   // 新增
   </script>
 </body>
 </html>

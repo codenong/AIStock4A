@@ -92,6 +92,9 @@ def _code_state() -> dict:
 
 app = FastAPI(title="股票跟踪分析平台 API", version="0.1.0-M1")
 
+from routers.topdown_api import router as topdown_router
+app.include_router(topdown_router)
+
 # 跨域只放行本机自访问（前端由本服务托管，页面与 API 同源，正常使用不依赖 CORS）。
 # 之前的 allow_origins=["*"] 会让任意恶意网页跨域读写本机接口（含持仓增删与
 # 密钥配置联动），必须收紧。个别特殊部署需要额外来源时用 CORS_ALLOW_ORIGINS 配置。
