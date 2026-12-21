@@ -221,6 +221,16 @@ def parse_tencent_batch_quotes(raw_text: str, industry_map: Optional[Dict[str, s
                 continue
             name = str(parts[1] or "").strip()
             price = _to_float(parts[3])
+            open_p = _to_float(parts[5])
+            ts_raw = str(parts[30] or "").strip()
+            trade_date = (
+                f"{ts_raw[:4]}-{ts_raw[4:6]}-{ts_raw[6:8]}"
+                if (len(ts_raw) >= 8 and ts_raw[:8].isdigit())
+                else ""
+            )
+            high_p = _to_float(parts[33])
+            low_p = _to_float(parts[34])
+            vol_hands = _to_float(parts[36])  # 手
             amt_wan = _to_float(parts[37])  # 万元
             turnover = _to_float(parts[38]) or 0.0
             pe_ttm = _to_float(parts[39])
@@ -233,7 +243,12 @@ def parse_tencent_batch_quotes(raw_text: str, industry_map: Optional[Dict[str, s
                     "code": code,
                     "name": name,
                     "industry": ind_map.get(code, ""),
+                    "date": trade_date,
+                    "open": round(open_p, 2) if open_p else round(price, 2),
                     "price": round(price, 2),
+                    "high": round(high_p, 2) if high_p else round(price, 2),
+                    "low": round(low_p, 2) if low_p else round(price, 2),
+                    "volume_hands": vol_hands if vol_hands is not None else 0.0,
                     "pe_ttm": pe_ttm,
                     "pb": pb,
                     "total_mv_yi": round(total_mv_yi, 2) if total_mv_yi else 0.0,
@@ -490,6 +505,8 @@ def _is_premarket_zero_volume(rows: List[Dict[str, Any]]) -> bool:
     if not rows:
         return False
     nonzero = sum(1 for r in rows if float(r.get("amount_yi") or 0.0) > 0)
+    if len(rows) < 5:
+        return nonzero == 0
     return nonzero < max(5, int(len(rows) * 0.05))
 
 

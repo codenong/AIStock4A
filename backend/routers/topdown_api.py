@@ -31,7 +31,7 @@ from datasource.valuation_engine import (
 )
 from engines.regime_gate import RegimeGateEngine
 from jobs import hourly_macro_watch, topdown_daily, valuation_daily
-from jobs.download_klines_baostock import download_all_klines
+from jobs.download_klines_baostock import download_all_klines, sync_daily_klines_from_tencent
 
 router = APIRouter(prefix="/api/topdown", tags=["topdown"])
 
@@ -399,9 +399,9 @@ def _daily_screener_worker() -> None:
                 k_stats = run_with_job_log(
                     root,
                     "daily_kline_sync",
-                    lambda: download_all_klines(data_root=root, days=750, min_age_hours=16.0, verbose=False),
+                    lambda: sync_daily_klines_from_tencent(data_root=root, force_refresh_snapshot=True),
                     trigger="schedule",
-                    summary_fn=lambda s: f"总 {s.get('total',0)} · 下载 {s.get('downloaded',0)} · 跳过 {s.get('skipped',0)} · 黑名单 {s.get('blacklisted',0)} · 失败 {s.get('failed',0)}",
+                    summary_fn=lambda s: f"总 {s.get('total',0)} · 追加 {s.get('appended',0)} · 跳过 {s.get('skipped',0)} · 补缺 {s.get('backfilled',0)} · 黑名单 {s.get('blacklisted',0)}",
                 )
                 print(f"[daily-screener] K线增量同步完成: {k_stats}", file=sys.stderr, flush=True)
             except Exception as exc:
@@ -410,7 +410,7 @@ def _daily_screener_worker() -> None:
             c_res = run_with_job_log(
                 root,
                 "composite_job",
-                lambda: run_composite_screener(data_root=root, use_llm=True, force_refresh=True),
+                lambda: run_composite_screener(data_root=root, use_llm=True, force_refresh=False),
                 trigger="schedule",
                 summary_fn=lambda r: (
                     f"扫描 {r.get('scanned_total',0)} -> 三赛道初筛 {r.get('prefiltered_count',0)} -> "

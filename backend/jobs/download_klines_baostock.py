@@ -30,7 +30,7 @@ from typing import Dict, List, Optional
 
 from datasource.env_loader import load_dotenv_safe
 from datasource.global_market_fetcher import normalize_ashare_code
-from datasource.market_screener import _is_excluded_financial, fetch_universe_via_baostock
+from datasource.market_screener import _is_excluded_financial, _is_premarket_zero_volume, _load_or_fetch_snapshot_list, fetch_universe_via_baostock
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 
@@ -240,8 +240,21 @@ def download_all_klines(
                 merged = _merge_bars(old_bars, new_bars, max_bars=max(days + 50, 800))
                 item_sec = round(time.monotonic() - item_t0, 2)
                 if merged:
-                    _save_cached_kline(out_path, code, merged)
-                    stats["downloaded"] += 1
+                    unchanged = (
+                        bool(old_bars)
+                        and not force
+                        and not needs_pepb_upgrade
+                        and str(old_bars[-1][0]) == str(merged[-1][0])
+                        and float(old_bars[-1][2]) == float(merged[-1][2])
+                        and len(old_bars) == len(merged)
+                    )
+                    if unchanged:
+                        stats["skipped"] += 1
+                        if verbose:
+                            print(f"[kline] [{idx}/{len(targets)}] {code} {stock_name} SKIP (up-to-date, last={merged[-1][0]})", flush=True)
+                    else:
+                        _save_cached_kline(out_path, code, merged)
+                        stats["downloaded"] += 1
                     if verbose:
                         mode = "INC" if old_bars else "FULL"
                         print(f"[kline] [{idx}/{len(targets)}] {code} {stock_name} OK ({mode}, +{len(new_bars)} -> {len(merged)} bars, last={merged[-1][0]}, {item_sec}s)", flush=True)
@@ -296,6 +309,117 @@ def download_all_klines(
     if verbose and checked > 0:
         pct = round(with_pepb / checked * 100.0, 1)
         print(f"[kline] 数据完整性体检: 缓存 {checked} 只 | 含真实 peTTM/pbMRQ {with_pepb} 只 ({pct}%)", flush=True)
+    return stats
+
+
+
+def sync_daily_klines_from_tencent(
+    *,
+    data_root: Optional[Path] = None,
+    snapshot_items: Optional[List[Dict[str, Any]]] = None,
+    max_bars: int = 800,
+    skip_financials: bool = True,
+    backfill_missing: bool = True,
+    max_baostock_backfill: int = 50,
+    force_refresh_snapshot: bool = True,
+) -> Dict[str, Any]:
+    """
+    极速日常增量更新（约 1 分钟完成全市场 5,000+ 只，彻底替代 Baostock 每日 5,238 次单线程轮询）：
+    1. 复用/刷新腾讯批量全市场收盘快照（~70 次请求）；
+    2. 若为盘前清零时段（amount_yi 全为 0），直接拒绝写入以免污染 kline_cache；
+    3. 仅将新增/变更的当日 1 根 bar [date, open, close, high, low, vol_hands, amt_rmb, peTTM, pbMRQ] 追加落盘；
+    4. 仅对缺失缓存或不足 60 根的新股（上限 max_baostock_backfill 只）按需调用 Baostock 补齐。
+    """
+    root = data_root or _resolve_data_root()
+    cache_dir = root / "topdown" / "kline_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    blacklist = _load_blacklist(root / "topdown" / "kline_blacklist.json")
+
+    rows = (
+        list(snapshot_items)
+        if snapshot_items is not None
+        else _load_or_fetch_snapshot_list(
+            data_root=root,
+            snapshot_list_fetcher=None,
+            force_refresh=force_refresh_snapshot,
+            min_amount_yi=0.3,
+        )
+    )
+    if not rows:
+        return {"total": 0, "appended": 0, "skipped": 0, "backfilled": 0, "blacklisted": 0, "failed": 0, "premarket_aborted": False}
+
+    if _is_premarket_zero_volume(rows):
+        print("[WARN] sync_daily_klines_from_tencent: 检测到盘前成交额清零快照，跳过追加以保护 kline_cache", file=sys.stderr, flush=True)
+        return {"total": len(rows), "appended": 0, "skipped": len(rows), "backfilled": 0, "blacklisted": 0, "failed": 0, "premarket_aborted": True}
+
+    today_fallback = datetime.now().strftime("%Y-%m-%d")
+    stats = {"total": 0, "appended": 0, "skipped": 0, "backfilled": 0, "blacklisted": 0, "failed": 0, "premarket_aborted": False}
+    need_backfill: List[str] = []
+
+    for r in rows:
+        code = normalize_ashare_code(str(r.get("code") or ""))
+        if not code:
+            continue
+        if skip_financials and _is_excluded_financial(str(r.get("name") or ""), str(r.get("industry") or "")):
+            continue
+        if code in blacklist:
+            stats["blacklisted"] += 1
+            continue
+        stats["total"] += 1
+
+        close_p = float(r.get("price") or 0.0)
+        amt_yi = float(r.get("amount_yi") or 0.0)
+        if close_p <= 0 or amt_yi <= 0:
+            stats["skipped"] += 1
+            continue
+
+        bar_dt = str(r.get("date") or "")[:10] or today_fallback
+        open_p = float(r.get("open") or close_p)
+        high_p = float(r.get("high") or close_p)
+        low_p = float(r.get("low") or close_p)
+        vol_h = float(r.get("volume_hands") or 0.0)
+        amt_rmb = round(amt_yi * 1e8, 2)
+        pe_v = r.get("pe_ttm")
+        pb_v = r.get("pb")
+        new_bar = [bar_dt, open_p, close_p, high_p, low_p, vol_h, amt_rmb, pe_v, pb_v]
+
+        out_path = cache_dir / f"{code}.json"
+        cached = _read_cached_kline(out_path)
+        old_bars = (cached.get("bars") or []) if cached else []
+        if len(old_bars) < 60:
+            need_backfill.append(code)
+            continue
+
+        last = old_bars[-1]
+        if (
+            isinstance(last, list)
+            and len(last) >= 7
+            and str(last[0])[:10] == bar_dt
+            and abs(float(last[2] or 0.0) - close_p) < 1e-4
+            and abs(float(last[6] or 0.0) - amt_rmb) < 1e4
+        ):
+            stats["skipped"] += 1
+            continue
+
+        merged = _merge_bars(old_bars, [new_bar], max_bars=max_bars)
+        _save_cached_kline(out_path, code, merged)
+        stats["appended"] += 1
+
+    if backfill_missing and need_backfill:
+        bf_targets = need_backfill[:max_baostock_backfill]
+        try:
+            bf_stats = download_all_klines(
+                data_root=root,
+                days=750,
+                codes_filter=bf_targets,
+                upgrade_pepb=True,
+                verbose=False,
+            )
+            stats["backfilled"] = int(bf_stats.get("downloaded") or 0)
+            stats["failed"] = int(bf_stats.get("failed") or 0)
+        except Exception as exc:
+            print(f"[WARN] 新股/缺缓存 Baostock 补全异常: {exc}", file=sys.stderr, flush=True)
+
     return stats
 
 
