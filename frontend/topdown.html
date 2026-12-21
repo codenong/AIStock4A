@@ -853,8 +853,9 @@
       const data = cachedData || {};
       const inter = data.screener_intersection || {};
       const freshArr = inter.items || [];
-      const p3m = inter.pool_3m || freshArr;
-      const p6m = inter.pool_6m || [];
+      const freshCodes = new Set(freshArr.map(x => String(x.code || "")));
+      const p3m = (inter.pool_3m || []).filter(x => !freshCodes.has(String(x.code || "")));
+      const p6m = (inter.pool_6m || []).filter(x => !freshCodes.has(String(x.code || "")));
       const elFresh = document.getElementById("interTabFresh");
       const el3m = document.getElementById("interTab3m");
       const el6m = document.getElementById("interTab6m");

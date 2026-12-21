@@ -302,7 +302,8 @@ def merge_intersection_pools(
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
     """
     合并历史双优交集到两个持久观察池，防止新一轮运行覆盖旧标的：
-    - pool_3m (3个月池): last_seen_date 距今 <= 90 天（含本期最新命中）
+    - items   (本期命中): 仅当天最新命中 (第 1 天)
+    - pool_3m (3个月池): 不含本期命中，last_seen_date 距今第 2 ~ 90 天
     - pool_6m (6个月池): last_seen_date 距今 91 ~ 180 天
     - 超过 180 天未再出现则自然过期
     返回 (latest_fresh_items, pool_3m, pool_6m)
@@ -347,7 +348,7 @@ def merge_intersection_pools(
         item["is_fresh"] = True
         fresh_out.append(item)
 
-    pool_3m: List[Dict[str, Any]] = list(fresh_out)
+    pool_3m: List[Dict[str, Any]] = []
     pool_6m: List[Dict[str, Any]] = []
 
     for code, old in prev_map.items():
