@@ -960,22 +960,35 @@ def verify_and_enrich_dynamic_candidates(
     """
     from engines.auto_universe import build_auto_universe_from_sectors
 
+    from datasource.valuation_engine import fetch_baostock_kline, load_cached_kline
+
     enriched: Dict[str, object] = dict(klines_raw)
     fetcher = kline_fetcher or fetch_ashare_kline_tencent
+    cache_hit_cnt = 0
     fetched_cnt = 0
 
     for c in candidates:
         bare = c.code[2:] if len(c.code) > 2 else c.code
         has_local = bool(enriched.get(c.code) or enriched.get(bare))
+        if not has_local:
+            # 1) 优先复用本地全市场 kline_cache (零网络请求，解决“暂缺该股行情”)
+            cached_rows = load_cached_kline(c.code, lookback=160)
+            if len(cached_rows) >= 2:
+                enriched[c.code] = cached_rows
+                cache_hit_cnt += 1
+                has_local = True
         if not has_local and fetch_missing:
+            # 2) 本地缓存也缺失时再尝试在线腾讯 K线，仍空则兜底 Baostock
             rows = fetcher(c.code)
+            if len(rows) < 2 and kline_fetcher is None:
+                rows = fetch_baostock_kline(c.code, lookback=160)
             if len(rows) >= 2:
                 enriched[c.code] = rows
                 fetched_cnt += 1
 
     if debug and candidates:
         print(
-            f"[DEBUG] 动态选股校验完成: 候选 {len(candidates)} 只, 腾讯补拉K线 {fetched_cnt} 只",
+            f"[DEBUG] 动态选股校验完成: 候选 {len(candidates)} 只, 本地kline_cache命中 {cache_hit_cnt} 只, 在线补拉K线 {fetched_cnt} 只",
             file=sys.stderr,
         )
 
