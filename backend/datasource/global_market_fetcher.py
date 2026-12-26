@@ -525,6 +525,7 @@ class OpenAICompatibleLLMClient:
         self.api_key = os.getenv("LLM_API_KEY", "").strip()
         self.base_url = os.getenv("LLM_BASE_URL", "https://api.deepseek.com/v1").rstrip("/")
         self.model = os.getenv("LLM_MODEL", "deepseek-chat").strip() or "deepseek-chat"
+        self.proxy = os.getenv("LLM_PROXY", "").strip()
         self.session_logs: List[Dict[str, str]] = []
 
     @property
@@ -532,13 +533,51 @@ class OpenAICompatibleLLMClient:
         return bool(self.api_key)
 
     def _validate_ascii_config(self) -> None:
-        for field_name, val in (("LLM_API_KEY", self.api_key), ("LLM_BASE_URL", self.base_url)):
+        for field_name, val in (("LLM_API_KEY", self.api_key), ("LLM_BASE_URL", self.base_url), ("LLM_PROXY", self.proxy)):
             try:
                 val.encode("latin-1")
             except UnicodeEncodeError as exc:
                 raise ValueError(
                     f"{field_name} 包含非 ASCII/中文字符（请检查 .env 是否存在未剥离的中文注释或占位文本）"
                 ) from exc
+
+    def _post_json(self, url: str, payload: Dict[str, Any], headers: Dict[str, str], timeout: int = 45) -> Dict[str, Any]:
+        """仅针对 LLM 请求使用 LLM_PROXY（支持 http/https/socks5/socks5h），绝不影响国内行情接口。"""
+        proxy = self.proxy
+        if proxy and proxy.lower().startswith(("socks5://", "socks5h://", "socks4://")):
+            try:
+                import httpx  # type: ignore
+
+                with httpx.Client(proxy=proxy, timeout=timeout) as client:
+                    resp = client.post(url, json=payload, headers=headers)
+                    resp.raise_for_status()
+                    return resp.json()
+            except ImportError as exc_httpx:
+                try:
+                    import requests  # type: ignore
+
+                    resp = requests.post(
+                        url,
+                        json=payload,
+                        headers=headers,
+                        proxies={"http": proxy, "https": proxy},
+                        timeout=timeout,
+                    )
+                    resp.raise_for_status()
+                    return resp.json()
+                except ImportError as exc_req:
+                    raise RuntimeError(
+                        "使用 LLM_PROXY=socks5://... 需要安装 httpx[socks] 或 requests[socks]"
+                    ) from (exc_req or exc_httpx)
+
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+        if proxy:
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+            with opener.open(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
 
     def chat_json(self, system_prompt: str, user_prompt: str, timeout: int = 45) -> str:
         self._validate_ascii_config()
@@ -552,17 +591,11 @@ class OpenAICompatibleLLMClient:
             "temperature": 0.2,
             "response_format": {"type": "json_object"},
         }
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self.api_key}",
-            },
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {self.api_key}",
+        }
+        data = self._post_json(url, payload, headers, timeout=timeout)
         content = data["choices"][0]["message"]["content"]
         self.session_logs.append(
             {
