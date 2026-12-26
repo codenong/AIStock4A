@@ -12,6 +12,7 @@ import json
 import os
 import math
 import threading
+import sys
 import time
 import urllib.parse
 import urllib.request
@@ -1037,6 +1038,52 @@ def _write_disk_cache(path: Path, code: str, data: Any) -> None:
         pass
 
 
+def fetch_sina_financial_abstract(code: str) -> Dict[str, Dict[str, float]]:
+    """新浪关键指标(经 akshare)，返回 {报告期: {bps, equity, deduct_net_profit}}。"""
+    import akshare as ak  # 延迟导入，未安装时只影响补数
+
+    norm = normalize_ashare_code(code)
+    time.sleep(0.3)  # 限速
+    df = ak.stock_financial_abstract(symbol=norm[2:])
+    fields = {"每股净资产": "bps", "股东权益合计(净资产)": "equity", "扣非净利润": "deduct_net_profit"}
+    out: Dict[str, Dict[str, float]] = {}
+    for name, key in fields.items():
+        rows = df[df["指标"] == name]
+        if rows.empty:
+            continue
+        for col, val in rows.iloc[0].items():
+            col = str(col)
+            if len(col) == 8 and col.isdigit() and val == val and val is not None:  # 排除 NaN
+                out.setdefault(f"{col[:4]}-{col[4:6]}-{col[6:]}", {})[key] = float(val)
+    return out
+
+
+def _fill_bps_deduct(reports: List[Dict[str, Any]], code: str, cache_path: Optional[Path]) -> List[Dict[str, Any]]:
+    """Baostock 不提供 BPS、净资产总额和扣非净利润，用新浪按报告期补齐；补不到则一天内不重试。"""
+    if not reports or all(r.get("equity") is not None and r.get("bps") is not None for r in reports):
+        return reports
+    if time.time() - max(float(r.get("sina_checked") or 0.0) for r in reports) < 86400:
+        return reports
+    try:
+        src_map = fetch_sina_financial_abstract(code)
+    except Exception as exc:
+        print(f"[WARN] 新浪财务指标 {code} 失败: {type(exc).__name__}: {exc}", file=sys.stderr)
+        src_map = {}
+    now = time.time()
+    for r in reports:
+        src = src_map.get(str(r.get("report_date") or "")[:10]) or {}
+        for k, v in src.items():
+            if r.get(k) is None:
+                r[k] = v
+        r["sina_checked"] = now
+    if cache_path is not None:
+        old = _read_disk_cache_raw(cache_path)
+        if old:  # 保留原 cached_ts，不影响 Baostock 的刷新周期
+            old["data"] = reports
+            cache_path.write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
+    return reports
+
+
 def fetch_financial_reports(code: str, page_size: int = 8, use_cache: bool = True) -> List[Dict[str, Any]]:
     """
     统一财报入口（零多余网络请求版）：
@@ -1055,11 +1102,11 @@ def fetch_financial_reports(code: str, page_size: int = 8, use_cache: bool = Tru
             expected_rd = _expected_latest_report_date()
             # 规则1：最新报告期已齐备且至少有 2 期历史（满足同比校验），永久免重拉直到下个财报季
             if latest_rd >= expected_rd and len(existing) >= 2:
-                return existing[:page_size]
+                return _fill_bps_deduct(existing, code, cache_path)[:page_size]
             # 未齐备但 TTL 未到期，仍直接复用缓存避免频繁空查
             ts = float(raw_cache.get("cached_ts") or 0.0)
             if (time.time() - ts) < _financial_cache_ttl_sec():
-                return existing[:page_size]
+                return _fill_bps_deduct(existing, code, cache_path)[:page_size]
 
     # 规则2：增量只补查缺失的 1~2 个最新季度
     reps = fetch_baostock_financial_reports(code, page_size=max(page_size, 8), existing_reports=existing or None)
@@ -1067,7 +1114,7 @@ def fetch_financial_reports(code: str, page_size: int = 8, use_cache: bool = Tru
         reps = fetch_eastmoney_financial_reports(code, page_size=page_size)
     if reps and use_cache and cache_path is not None:
         _write_disk_cache(cache_path, norm, reps)
-    return reps[:page_size]
+    return _fill_bps_deduct(reps, code, cache_path if use_cache else None)[:page_size]
 
 
 def fetch_baostock_dividend_history(code: str, years: int = 3) -> Optional[float]:
@@ -1474,12 +1521,13 @@ def evaluate_stock_valuation(
             qoq_warn = _compute_qoq_profit_warning(reports)
             if qoq_warn:
                 warnings.append(qoq_warn)
-            bps_vals = [float(r["bps"]) for r in reports if r.get("bps") is not None and float(r["bps"]) > 0]
-            if len(bps_vals) >= 2:
-                latest_bps = bps_vals[0]
-                peak_bps = max(bps_vals)
-                if peak_bps > 0 and latest_bps < peak_bps * 0.75:
-                    shrink_pct = (1.0 - latest_bps / peak_bps) * 100.0
+            # 优先比净资产总额(送转股不会误判)，没有时才比每股净资产
+            key = "equity" if reports[0].get("equity") is not None else "bps"
+            vals = [float(r[key]) for r in reports if r.get(key) is not None and float(r[key]) > 0]
+            if len(vals) >= 2 and reports[0].get(key) is not None:
+                peak = max(vals)
+                if float(reports[0][key]) < peak * 0.75:
+                    shrink_pct = (1.0 - float(reports[0][key]) / peak) * 100.0
                     warnings.append(f"净资产较2年内高点缩水{shrink_pct:.0f}%(历史PB分位失真)")
 
         uf = unlock_fetcher or fetch_eastmoney_upcoming_unlocks

@@ -560,7 +560,9 @@
       document.getElementById("jobRunsCount").textContent = jobRuns.length;
       const escHtml = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
       document.getElementById("jobRunsList").innerHTML = jobRuns.length ? jobRuns.map(j => {
-        const stBadge = j.latest_status === 'ok'
+        const stBadge = j.latest_status === 'ok' && (j.latest_summary || '').includes('⚠️')
+          ? '<span class="badge badge-amber">有警告</span>'
+          : j.latest_status === 'ok'
           ? '<span class="badge badge-green">成功</span>'
           : (j.latest_status === 'failed'
             ? '<span class="badge badge-red">失败</span>'

@@ -115,6 +115,7 @@ def audit_data_completeness(
         "fin_latest_quarter": 0,
         "fin_yoy_pair": 0,
         "fin_debt_roe": 0,
+        "fin_bps": 0,
         "div_cached": 0,
     }
     missing_by_layer: Dict[str, List[str]] = {
@@ -176,6 +177,8 @@ def audit_data_completeness(
                     checks["fin_yoy_pair"] += 1
                 if reps[0].get("debt_ratio") is not None and reps[0].get("roe_pct") is not None:
                     checks["fin_debt_roe"] += 1
+                if reps[0].get("bps") is not None:
+                    checks["fin_bps"] += 1
         if not f_ok:
             missing_by_layer["fin_missing_or_stale"].append(code)
 

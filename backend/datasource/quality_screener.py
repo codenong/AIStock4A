@@ -204,29 +204,24 @@ def _report_period_label(report_date: str) -> str:
 
 
 def _yoy_for_report_date(reports: List[Dict[str, Any]], target_date: str) -> Optional[float]:
+    """累计净利润同比。两期都有扣非才用扣非，否则都用归母，避免口径混用。"""
     if not reports or len(target_date) < 10:
         return None
-    cur_rep = None
-    for r in reports:
-        if str(r.get("report_date") or "")[:10] == target_date:
-            cur_rep = r
-            break
-    if cur_rep is None:
-        return None
-    cur_np = cur_rep.get("deduct_net_profit") if cur_rep.get("deduct_net_profit") is not None else cur_rep.get("net_profit")
-    if cur_np is None:
-        return None
+    by_date = {str(r.get("report_date") or "")[:10]: r for r in reports}
     try:
         prev_date = f"{int(target_date[:4]) - 1}{target_date[4:10]}"
     except Exception:
         return None
-    for r in reports:
-        if str(r.get("report_date") or "")[:10] == prev_date:
-            prev_np = r.get("deduct_net_profit") if r.get("deduct_net_profit") is not None else r.get("net_profit")
-            if prev_np is None or float(prev_np) <= 0:
-                return None
-            return round((float(cur_np) - float(prev_np)) / float(prev_np) * 100.0, 2)
-    return None
+    cur, prev = by_date.get(target_date), by_date.get(prev_date)
+    if cur is None or prev is None:
+        return None
+    key = "deduct_net_profit"
+    if cur.get(key) is None or prev.get(key) is None:
+        key = "net_profit"
+    cur_np, prev_np = cur.get(key), prev.get(key)
+    if cur_np is None or prev_np is None or float(prev_np) <= 0:
+        return None
+    return round((float(cur_np) - float(prev_np)) / float(prev_np) * 100.0, 2)
 
 
 def _detect_growth_deceleration(reports: List[Dict[str, Any]]) -> tuple[bool, str, Optional[float]]:

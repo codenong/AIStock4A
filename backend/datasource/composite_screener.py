@@ -602,10 +602,10 @@ def run_composite_screener(
 
     # 唯一 1 次买方 LLM 复核（仅审 Top SCREENER_TOP_LLM）
     llm_reviewed_count = 0
+    warning = ""
     llm = llm_client or OpenAICompatibleLLMClient()
     nf = notice_fetcher or fetch_eastmoney_risk_notices
     if use_llm and llm.available and top_targets:
-        llm_reviewed_count = len(top_targets)
         ctx_list: List[Dict[str, Any]] = []
         for it in top_targets:
             notices = []
@@ -666,8 +666,14 @@ def run_composite_screener(
                     it["quality_tier"] = o.quality_tier
                     it["moat_logic"] = o.moat_logic
                     it["profit_purity"] = o.profit_purity
+                    llm_reviewed_count += 1
+            if llm_reviewed_count < len(top_targets):
+                warning = f"AI仅复核 {llm_reviewed_count}/{len(top_targets)} 只"
         except Exception as exc:
+            warning = f"AI复核失败: {str(exc)[:120]}"
             print(f"[WARN] 均衡综合选股 AI 复核失败: {exc}", file=sys.stderr)
+    elif use_llm and top_targets:
+        warning = "未配置 LLM_API_KEY，未经AI复核"
 
     final_items = [x for x in top_targets if x.get("quality_tier") not in ("淘汰", "伪增长")]
     final_items.sort(
@@ -695,6 +701,7 @@ def run_composite_screener(
         "qualified_count": len(scored_items),
         "prelim_count": len(top_targets),
         "llm_reviewed_count": llm_reviewed_count,
+        "warning": warning,
         "pruned_count": len(top_targets) - len(final_items),
         "count": len(saved_items),
         "pool_3m_count": len(pool_3m),

@@ -128,6 +128,8 @@ def run_with_job_log(
     try:
         res = fn()
         summary = summary_fn(res) if summary_fn else str(res)[:300]
+        if isinstance(res, dict) and res.get("warning"):
+            summary += f" · ⚠️ {res['warning']}"
         record_job_finish(
             data_root,
             job_name,

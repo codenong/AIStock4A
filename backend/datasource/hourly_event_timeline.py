@@ -154,7 +154,7 @@ def _match_watch_events(text: str, specs: List[WatchEventSpec]) -> List[WatchEve
 
 
 def _extract_url_and_title(snippet: str) -> tuple[str, str]:
-    m = re.match(r"^\[([^\]]*)\]\s*(.*)$", snippet.strip())
+    m = re.match(r"^\[([^\]]*)\]\s*(.*)$", snippet.strip(), re.S)
     if m:
         return m.group(1).strip(), m.group(2).strip()
     return "", snippet.strip()
@@ -262,18 +262,21 @@ class HourlyEventTimelineTracker:
             )
             raw_snippets = snippets_by_event.get(spec.event_id, [])
 
-            seen = set(rec.get("seen_keys") or [])
+            seen_list = list(rec.get("seen_keys") or [])  # 按先后顺序保存，截断时丢最旧的
+            seen = set(seen_list)
             added: List[Dict[str, str]] = []
             for snip in raw_snippets:
                 url, text = _extract_url_and_title(snip)
                 dedup_key = url or text[:80]
-                if not dedup_key or dedup_key in seen:
+                # 兼容旧数据：以前多行内容解析不出网址，用的是整段开头 80 字
+                if not dedup_key or dedup_key in seen or snip.strip()[:80] in seen:
                     continue
                 seen.add(dedup_key)
+                seen_list.append(dedup_key)
                 added.append({"timestamp": now_iso, "url": url, "summary": text, "is_new": True})
 
             rec["last_checked_at"] = now_iso
-            rec["seen_keys"] = list(seen)[-100:]
+            rec["seen_keys"] = seen_list[-500:]
 
             if added:
                 for old in rec["timeline"]:
@@ -282,7 +285,9 @@ class HourlyEventTimelineTracker:
                 rec["timeline"] = rec["timeline"][-max_timeline_items:]
                 new_news_events += 1
 
-            should_analyze = bool(added) or (force and bool(rec["timeline"]))
+            should_analyze = bool(added) or ((force or rec.get("pending_analysis")) and bool(rec["timeline"]))
+            if added:
+                rec["pending_analysis"] = True  # 分析成功后才清除，失败或没开AI下次补做
             if should_analyze and llm.available:
                 timeline_lines = [
                     f"[{idx}] ({item['timestamp']}){' [最新发生]' if item.get('is_new') else ' [历史旧闻]'} {item['summary']}"
@@ -342,9 +347,10 @@ class HourlyEventTimelineTracker:
                         for item in rec["timeline"][-5:]
                     ]
                     rec["latest_analysis"] = parsed.model_dump(mode="json")
+                    rec["pending_analysis"] = False
                     analyzed_events += 1
                     gap_str = getattr(parsed.expectation_gap, "value", str(parsed.expectation_gap))
-                    if added and gap_str in high_value_gaps:
+                    if gap_str in high_value_gaps and any(x.get("is_new") for x in rec["timeline"]):
                         impacts_txt = "、".join(
                             f"{imp.sub_sector}({imp.direction}/{imp.primary_horizon.value})"
                             for imp in (parsed.chain_impacts or [])[:4]
