@@ -31,6 +31,7 @@ from datasource.valuation_engine import (
 )
 from engines.regime_gate import RegimeGateEngine
 from jobs import hourly_macro_watch, topdown_daily, valuation_daily
+from datasource.sector_heat import run_sector_heat
 from jobs.download_klines_baostock import download_all_klines, sync_daily_klines_from_tencent
 
 router = APIRouter(prefix="/api/topdown", tags=["topdown"])
@@ -201,6 +202,15 @@ def api_remove_pool_item(
 @router.get("/overview")
 def topdown_overview() -> Dict[str, Any]:
     return get_overview_payload()
+
+
+@router.get("/sector-heat")
+def topdown_sector_heat() -> Dict[str, Any]:
+    path = _resolve_data_root() / "topdown" / "sector_heat.json"
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"asof": "", "sectors": []}
 
 
 @router.post("/run")
@@ -426,6 +436,19 @@ def _daily_screener_worker() -> None:
             )
         except Exception as exc:
             print(f"[WARN] 定时三赛道均衡选股异常: {exc}", file=sys.stderr, flush=True)
+        try:
+            run_with_job_log(
+                root,
+                "sector_heat",
+                lambda: run_sector_heat(root),
+                trigger="schedule",
+                summary_fn=lambda r: (
+                    f"{r.get('asof','')} · 阈值 {r.get('enter')} · 放量 {r.get('count',0)} 个: "
+                    + "、".join(s["name"] for s in r.get("sectors", []) if s["state"] != "未放量")
+                ),
+            )
+        except Exception as exc:
+            print(f"[WARN] 定时行业热度异常: {exc}", file=sys.stderr, flush=True)
 
 
 def start_daily_screener_background() -> bool:

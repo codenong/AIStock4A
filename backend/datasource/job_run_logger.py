@@ -26,6 +26,10 @@ JOB_META: Dict[str, Dict[str, str]] = {
         "label": "K线增量同步 (Baostock)",
         "schedule": "每日 19:00 前置",
     },
+    "sector_heat": {
+        "label": "行业ETF资金热度",
+        "schedule": "每日 19:00 (接选股后)",
+    },
     "screener_job": {
         "label": "全市场性价比池 (纯定量)",
         "schedule": "每日 19:00",
