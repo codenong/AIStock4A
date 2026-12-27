@@ -1,10 +1,14 @@
 """国内舆情审计输入的离线测试：python tools/verify_domestic_audit.py"""
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace as NS
 
+# 测试只用临时目录和文件读路径，不碰真实数据与 SQLite(须在导入项目模块之前设置)
+os.environ["ASTOCK_DATA_DIR"] = tempfile.mkdtemp()
+os.environ["STORAGE_READ"] = "files"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
 from contracts.domestic_sentiment import DomesticSentimentAudit

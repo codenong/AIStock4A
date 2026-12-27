@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """节后除权 + 个股中文风险资讯 (不联网)。"""
+import os
 import datetime as dt, json, pathlib, sys, tempfile
+os.environ["STORAGE_READ"] = "files"      # 不接真实 SQLite
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "backend"))
 from datasource import adjust, trade_calendar, stock_risk_news as risk
 from jobs.download_klines_baostock import sync_daily_klines_from_tencent as sync

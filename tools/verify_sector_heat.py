@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """行业热度: 阈值、进出状态、缺数据报错 (不联网)。"""
+import os
 import datetime as dt, json, pathlib, random, sys, tempfile
+os.environ["STORAGE_READ"] = "files"      # 不接真实 SQLite
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "backend"))
 from datasource import sector_heat as sh
 

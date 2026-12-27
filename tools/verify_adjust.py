@@ -8,6 +8,7 @@ from pathlib import Path
 
 TMP = Path(tempfile.mkdtemp())
 os.environ["ASTOCK_DATA_DIR"] = str(TMP)
+os.environ["STORAGE_READ"] = "files"      # 不接真实 SQLite
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
 from datasource import adjust
