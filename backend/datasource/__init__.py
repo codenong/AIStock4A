@@ -8,6 +8,9 @@ from __future__ import annotations
 import os
 
 from .base import DataSource
+from .outbound import configure as _configure_outbound
+
+_configure_outbound()
 
 _REGISTRY: dict[str, str] = {
     "tencent": "datasource.tencent:TencentSource",

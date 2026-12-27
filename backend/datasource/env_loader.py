@@ -47,4 +47,6 @@ def load_dotenv_safe(env_path: Optional[Path] = None) -> int:
         if key and key not in os.environ:
             os.environ[key] = val
             loaded += 1
+    from datasource.outbound import configure
+    configure()
     return loaded

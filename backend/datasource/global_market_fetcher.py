@@ -197,7 +197,7 @@ class _Socks5HTTPSHandler(urllib.request.HTTPSHandler):
 
 
 def _build_quote_opener(proxy_url: Optional[str] = None) -> urllib.request.OpenerDirector:
-    proxy = (proxy_url if proxy_url is not None else (os.getenv("GLOBAL_QUOTE_PROXY") or os.getenv("YAHOO_PROXY") or "")).strip()
+    proxy = (proxy_url if proxy_url is not None else (os.getenv("GLOBAL_QUOTE_PROXY") or os.getenv("YAHOO_PROXY") or os.getenv("GLOBAL_PROXY") or "")).strip()
     if not proxy:
         return urllib.request.build_opener()
     lower = proxy.lower()

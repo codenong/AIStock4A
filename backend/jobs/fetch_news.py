@@ -54,6 +54,7 @@ env_loader.load_env()
 from data_paths import DATA_DIR  # noqa: E402
 
 import news  # noqa: E402
+from datasource.outbound import tavily_post  # noqa: E402
 from datasource import nethttp  # noqa: E402
 from jobs import news_update  # noqa: E402
 
@@ -367,12 +368,7 @@ def _tavily_request(c: dict, q: str) -> tuple[list[dict], str]:
     body = {"api_key": c["key"], "query": q, "topic": "news",
             "time_range": "day", "language": "zh-cn",
             "max_results": c["max_results"], "include_raw_content": False}
-    # Tavily 官方当前用 Authorization: Bearer；body 里的 api_key 是旧写法，
-    # 两边都带，兼容新旧网关，且密钥不进 URL / 日志。
-    headers = {"Content-Type": "application/json"}
-    if c.get("key"):
-        headers["Authorization"] = "Bearer " + c["key"]
-    d = _json(url, body=body, headers=headers)
+    d = tavily_post(body, url=url, keys=c.get("key") or "")
     rows = _dig(d, "results")
     out = []
     for a in rows:

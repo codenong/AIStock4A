@@ -21,6 +21,9 @@ class GlobalTheme(str, Enum):
     GEOPOLITICS = "geopolitics"        # 重大地缘政治与风险偏好
 
 
+from datasource.outbound import tavily_post
+
+
 @dataclass(frozen=True)
 class BenchmarkAsset:
     symbol: str
@@ -325,17 +328,7 @@ def search_global_news(
         override_domains=override_domains,
         max_results=max_results,
     )
-    req = urllib.request.Request(
-        "https://api.tavily.com/search",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}",
-        },
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
+    data = tavily_post(payload, timeout=timeout)
 
     return [
         f"[{item.get('url', '')}] {item.get('title', '')}: {item.get('content', '')}"

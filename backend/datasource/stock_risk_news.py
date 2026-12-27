@@ -3,11 +3,11 @@ from __future__ import annotations
 
 import json
 import os
-import urllib.request
 from datetime import date
 from pathlib import Path
 
 from datasource.domestic_feed import local_news, normalize
+from datasource.outbound import split_keys, tavily_post
 
 CN_DOMAINS = [
     "finance.sina.com.cn", "stock.qq.com", "news.qq.com", "stcn.com", "cs.com.cn",
@@ -21,16 +21,11 @@ def _root() -> Path:
 
 
 def _tavily(query: str) -> list[dict]:
-    key = os.getenv("SEARCH_API_KEY", "").strip()
-    if not key:
+    if not split_keys():
         return []
     body = {"query": query, "topic": "general", "time_range": "month",
             "max_results": 8, "include_domains": CN_DOMAINS}
-    req = urllib.request.Request(
-        "https://api.tavily.com/search", data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"}, method="POST")
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        return json.loads(resp.read().decode("utf-8")).get("results", [])
+    return tavily_post(body, timeout=15).get("results", [])
 
 
 def search_stock_risk_news(name: str, max_results: int = 3) -> list[str]:
