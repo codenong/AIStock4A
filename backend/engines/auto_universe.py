@@ -112,14 +112,16 @@ def build_auto_universe_from_sectors(
                 if isinstance(row, dict):
                     c = float(row.get("close", 0.0) or 0.0)
                     v = float(row.get("volume", 0.0) or 0.0)
+                    amt = float(row.get("amount") or 0.0)
                 elif isinstance(row, (list, tuple)) and len(row) >= 6:
                     c = float(row[2] or 0.0)
                     v = float(row[5] or 0.0)
+                    amt = float(row[6] or 0.0) if len(row) > 6 else 0.0
                 else:
                     continue
                 if v > 0 and c > 0:
-                    # A股 volume 常见为股或手，若外部未直接给成交额，按股*价/1e4估算（保守兜底）
-                    turnovers.append(c * v / 10000.0)
+                    # 优先用真实成交额(元)；缺失时按 价 * 手 * 100 估算。结果单位为万元
+                    turnovers.append(amt / 1e4 if amt > 0 else c * v / 100.0)
             if turnovers:
                 avg_turn_wan = round(mean(turnovers), 1)
                 is_susp = False

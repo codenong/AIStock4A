@@ -43,6 +43,7 @@ from engines.stage import compute_series, STAGE_NAME          # noqa: E402
 from engines.pivot import scan                                # noqa: E402
 from engines.chart import chart_payload                       # noqa: E402
 from datasource.tencent import TencentSource                  # noqa: E402
+from datasource import kline_store
 
 RAW = DATA_PATH /"raw"
 SNAP = DATA_PATH /"snapshot"
@@ -254,7 +255,7 @@ def enrich(items: list[dict], as_of: str | None) -> tuple[int, int]:
     try:
         bench_rows = src.fetch_kline([BENCH], limit=KLINE_LIMIT).get(BENCH) or []
         bench = {r["date"]: r["close"] for r in bench_rows}
-        bars = src.fetch_kline(codes, limit=KLINE_LIMIT)
+        bars = kline_store.fetch_kline(codes, KLINE_LIMIT, src.fetch_kline)
     finally:
         src.close()
 

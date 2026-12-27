@@ -41,6 +41,7 @@ from engines.stage import compute_series  # noqa: E402
 from engines.pivot import scan  # noqa: E402
 from datasource.tencent import TencentSource  # noqa: E402
 from datasource.base import clean_qfq_bars  # noqa: E402
+from datasource import kline_store  # noqa: E402
 
 CHARTS = os.path.join(DATA_DIR, "snapshot", "charts")
 KLINE_LIMIT = 420
@@ -78,7 +79,7 @@ def _scan_precise(src: TencentSource) -> list[tuple[str, str, str]]:
             if not c.startswith(("pt", "sh000", "sz399")):
                 codes.append(c)
     for i in range(0, len(codes), 40):
-        got = src.fetch_kline(codes[i:i + 40], limit=KLINE_LIMIT)
+        got = kline_store.fetch_kline(codes[i:i + 40], KLINE_LIMIT, src.fetch_kline)
         for code, bars in got.items():
             p = os.path.join(CHARTS, f"{code}.json")
             if not os.path.exists(p) or len(bars) < 60:
@@ -107,7 +108,8 @@ def _scan_precise(src: TencentSource) -> list[tuple[str, str, str]]:
 
 def rebuild(src: TencentSource, bench: dict[str, float], code: str,
             name: str, dry_run: bool = False) -> bool:
-    rows, source = clean_qfq_bars(code, KLINE_LIMIT, src.fetch_kline, verbose=True)
+    rows, source = clean_qfq_bars(
+        code, KLINE_LIMIT, lambda c, limit: kline_store.fetch_kline(c, limit, src.fetch_kline), verbose=True)
     if len(rows) < 60:
         print(f"  [warn] {code} 抓取失败或数据不足（{len(rows)} 根）")
         return False

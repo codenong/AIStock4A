@@ -38,6 +38,7 @@ from contracts.domestic_sentiment import (
     DomesticSentimentAudit,
     build_domestic_audit_prompt,
 )
+from datasource.units import tencent_hands
 from datasource.global_signals import (
     DailyBar,
     GlobalTheme,
@@ -973,7 +974,11 @@ def fetch_ashare_kline_tencent(code: str, lookback: int = 40) -> List[list]:
             data = json.loads(resp.read().decode("utf-8", errors="ignore"))
         sym_obj = (data.get("data") or {}).get(norm) or {}
         rows = sym_obj.get("qfqday") or sym_obj.get("day") or []
-        return [r for r in rows if isinstance(r, list) and len(r) >= 6]
+        return [
+            [*r[:5], tencent_hands(norm, r[5]), *r[6:]]
+            for r in rows
+            if isinstance(r, list) and len(r) >= 6
+        ]
     except Exception:
         return []
 

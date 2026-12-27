@@ -22,6 +22,7 @@ from config import universe
 import store
 
 from data_paths import DATA_DIR
+from datasource import kline_store
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RAW = os.path.join(DATA_DIR, "raw")
 SNAP = os.path.join(DATA_DIR, "snapshot")
@@ -75,7 +76,7 @@ def norm(nodes):
 
 
 def main():
-    raw = json.load(open(os.path.join(RAW, "klines.json"), encoding="utf-8"))
+    raw = kline_store.load_store()
     _smeta_path = os.path.join(RAW, "sectors_meta.json")
     if os.path.exists(_smeta_path):
         smeta = json.load(open(_smeta_path, encoding="utf-8"))

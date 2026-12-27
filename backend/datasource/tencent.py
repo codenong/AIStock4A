@@ -26,6 +26,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from .base import DataSource
 from . import nethttp
+from .units import sina_hands, tencent_hands
 
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
 BOARD_URL = "https://proxy.finance.qq.com/cgi/cgi-bin/rank/hs/getBoardRankList"
@@ -190,7 +191,7 @@ class TencentSource(DataSource):
                     node = (d.get("data") or {}).get(code)
                     if node:
                         arr = node.get("qfqday") or node.get("day") or node.get("hfqday") or []
-                        bars = _bars(arr)
+                        bars = _bars(arr, code)
                     if not bars:
                         tx_err.append(f"{code}:空数据")
                 except urllib.error.HTTPError as e:
@@ -250,7 +251,7 @@ class TencentSource(DataSource):
                     "chg": _f(f[32]) if len(f) > 32 else None,
                     "high": _f(f[33]) if len(f) > 33 else None,
                     "low": _f(f[34]) if len(f) > 34 else None,
-                    "volume": _f(f[36]) if len(f) > 36 else None,
+                    "volume": tencent_hands(code, _f(f[36])) if len(f) > 36 else None,
                 }
         return out
 
@@ -285,7 +286,7 @@ class TencentSource(DataSource):
                     "chg": _f(f[32]) if len(f) > 32 else None,
                     "high": _f(f[33]) if len(f) > 33 else None,
                     "low": _f(f[34]) if len(f) > 34 else None,
-                    "volume": _f(f[36]) if len(f) > 36 else None,      # 手
+                    "volume": tencent_hands(code, _f(f[36])) if len(f) > 36 else None,  # 手
                     "amount": _f(f[37]) if len(f) > 37 else None,      # 万元
                     "turnover": _f(f[38]) if len(f) > 38 else None,    # 换手率 %
                     "amplitude": _f(f[43]) if len(f) > 43 else None,   # 振幅 %
@@ -372,7 +373,7 @@ def _f(v):
         return None
 
 
-def _bars(arr) -> list[dict]:
+def _bars(arr, code: str) -> list[dict]:
     """[date, open, close, high, low, volume] → 标准 bar（升序）"""
     out = []
     for row in arr or []:
@@ -385,7 +386,7 @@ def _bars(arr) -> list[dict]:
         if c <= 0:
             continue
         out.append({"date": str(d), "open": o, "high": h, "low": l,
-                    "close": c, "volume": v, "amount": None})
+                    "close": c, "volume": tencent_hands(code, v), "amount": None})
     out.sort(key=lambda x: x["date"])
     return out
 
@@ -394,7 +395,7 @@ def _sina_kline(code: str, limit: int) -> list[dict] | None:
     """新浪日 K 兜底（不复权）。腾讯限流时自动启用。
 
     返回jsonp包裹的数组：var([{day, open, high, low, close, volume}, ...])
-    成交量单位是股（腾讯是手），只影响绝对值不影响量比等相对指标。
+    原始成交量单位是股，这里换算成手再返回。
     """
     n = min(int(limit), 1023)                # 新浪单次上限
     url = f"{SINA_KLINE_URL}?symbol={code}&scale=240&ma=no&datalen={n}"
@@ -412,7 +413,7 @@ def _sina_kline(code: str, limit: int) -> list[dict] | None:
                     continue
                 out.append({"date": str(row["day"]), "open": float(row["open"]),
                             "high": float(row["high"]), "low": float(row["low"]),
-                            "close": c, "volume": float(row.get("volume") or 0),
+                            "close": c, "volume": sina_hands(row.get("volume") or 0),
                             "amount": None})
             except (KeyError, TypeError, ValueError):
                 continue

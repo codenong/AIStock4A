@@ -16,6 +16,7 @@ from engines.livermore_key import (analyze, summary, trade_signals, pair_trades,
                                    SEC_UP, NAT_UP, UP, SEC_DN, NAT_DN, DN, NOISE)
 
 from data_paths import DATA_DIR
+from datasource import kline_store
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RAW = os.path.join(DATA_DIR, "raw")
 SNAP = os.path.join(DATA_DIR, "snapshot")
@@ -74,7 +75,7 @@ def ma(rows, n):
 
 
 def build():
-    raw = json.load(open(os.path.join(RAW, "klines.json"), encoding="utf-8"))
+    raw = kline_store.load_store()
     stages = stage_map()
 
     table, payload = [], {}

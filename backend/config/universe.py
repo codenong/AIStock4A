@@ -63,13 +63,8 @@ def sector_codes() -> list[str]:
 
 def signal_pool() -> list[str]:
     """历史抓过的个股（信号股池），保证关键点可回溯"""
-    p = os.path.join(RAW, "klines.json")
-    if not os.path.exists(p):
-        return []
-    try:
-        store = json.load(open(p, encoding="utf-8"))
-    except Exception:
-        return []
+    from datasource import kline_store
+    store = kline_store.pool()
     known = set(INDEX_META) | {c for c, _ in watch_items()} | {c for c, _ in HOLDINGS}
     return [c for c in store if not c.startswith("pt") and c not in known]
 

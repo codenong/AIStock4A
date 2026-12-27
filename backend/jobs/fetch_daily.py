@@ -20,12 +20,14 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import sys
 import time
 from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from datasource import kline_store
 from config import universe
 from datasource import get_source
 
@@ -123,7 +125,13 @@ def main(argv=None) -> int:
     if pt_codes:
         log(f"  跳过 {len(pt_codes)} 个 pt 板块（仅允许东财 BK 源更新）", fh)
         codes = [c for c in codes if c not in pt_codes]
-    log(f"本次待更新标的 {len(codes)} 个", fh)
+    # 个股只进 TopDown 的 kline_cache，klines.json 只保留板块/指数/ETF 等
+    kline_store.register(codes + list(store))
+    stocks = [c for c in codes if kline_store.is_stock(c)]
+    if not args.only:
+        stocks = sorted(set(stocks) | set(kline_store.pool()))
+    codes = [c for c in codes if not kline_store.is_stock(c)]
+    log(f"本次待更新标的 {len(codes)} 个 · 个股 {len(stocks)} 只", fh)
 
     src = get_source()
     try:
@@ -184,16 +192,43 @@ def main(argv=None) -> int:
                 log(f"   [warn] 未拿到：{','.join(missing[:12])}"
                     f"{' …共%d个' % len(missing) if len(missing) > 12 else ''}", fh)
 
+        log(f"   个股同步到 kline_cache：{len(stocks)} 只 …", fh)
+        kline_store.sync(stocks)
+        if market_date:
+            kline_store.top_up(stocks, market_date, src.fetch_kline)
+        stock_bars = {c: kline_store.nodes(c) for c in stocks}
+        synced = sum(1 for b in stock_bars.values() if b and b[-1]["date"] == market_date)
+        log(f"   已到最新交易日 {synced}/{len(stocks)}", fh)
+        new_count += synced
+
         # ---- 换手率增量（2026-11-28）：一次 clist 请求补当日 f8 到最新K线 ----
         # 腾讯源没有换手率字段，图表 tooltip 的换手率靠这份数据。
         # 失败只记日志、不中断 EOD；缺的那天前端会自动跳过不显示。
         try:
             from jobs import backfill_turnover as bt
-            tr = bt.update_today(store, latest_date=market_date)
+            tr = bt.update_today(stock_bars, latest_date=market_date)
+            turn_file = os.path.join(RAW, "turnover.json")
+            turns = {}
+            if os.path.exists(turn_file):
+                with open(turn_file, encoding="utf-8") as tf:
+                    turns = json.load(tf)
+            for c, bars in stock_bars.items():
+                for b in bars:
+                    if b.get("turnover") is not None:
+                        turns.setdefault(c, {})[b["date"]] = b["turnover"]
+            with open(turn_file, "w", encoding="utf-8") as tf:
+                json.dump(turns, tf)
             log(f"   换手率增量：一次 clist 取回 {tr['fetched']} 只，写入 {tr['filled']} 根", fh)
         except Exception as e:
             log(f"   [warn] 换手率增量失败：{type(e).__name__}: {e}（不影响主流程）", fh)
 
+        # 已进入 kline_cache 的个股从 klines.json 移除(首次移除前备份)
+        moved = [c for c in store if kline_store.is_stock(c) and kline_store.nodes(c)]
+        backup = KLINE_FILE + ".before-kline-cache"
+        if moved and os.path.exists(KLINE_FILE) and not os.path.exists(backup):
+            shutil.copy2(KLINE_FILE, backup)
+        for c in moved:
+            del store[c]
         save_store(store)
         usable = sum(1 for v in store.values() if len(v) >= 276)
         log(f"③ 已写入 {KLINE_FILE}（{os.path.getsize(KLINE_FILE)/1048576:.1f} MB）"

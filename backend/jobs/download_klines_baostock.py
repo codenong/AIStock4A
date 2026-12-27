@@ -28,6 +28,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from datasource import adjust
 from datasource.env_loader import load_dotenv_safe
 from datasource.global_market_fetcher import normalize_ashare_code
 from datasource.market_screener import _is_excluded_financial, _is_premarket_zero_volume, _load_or_fetch_snapshot_list, fetch_universe_via_baostock
@@ -61,6 +62,8 @@ def _read_cached_kline(path: Path) -> Optional[Dict]:
 
 def _save_cached_kline(path: Path, code: str, bars: List[list]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    if adjust.is_raw(bars):
+        bars = adjust.chain(bars)
     last_date = str(bars[-1][0]) if bars else ""
     payload = {
         "code": code,
@@ -173,12 +176,14 @@ def download_all_klines(
                 if verbose:
                     print(f"[kline] [{idx}/{len(targets)}] {code} {stock_name} SKIP (blacklist: {blacklist[code].get('reason', 'delisted')})", flush=True)
                 continue
+            # 旧缓存是前复权价，必须整段换成不复权，不能增量拼接
+            legacy = bool(cached) and not adjust.is_raw(cached.get("bars") or [])
             needs_pepb_upgrade = False
             if upgrade_pepb and cached:
                 cbars = cached.get("bars") or []
                 if not cbars or not isinstance(cbars[-1], list) or len(cbars[-1]) < 9:
                     needs_pepb_upgrade = True
-            if cached and not force and not needs_pepb_upgrade:
+            if cached and not force and not needs_pepb_upgrade and not legacy:
                 age_h = (time.time() - float(cached.get("updated_ts") or 0.0)) / 3600.0
                 if age_h < min_age_hours and len(cached.get("bars") or []) >= min(days, 200):
                     stats["skipped"] += 1
@@ -189,9 +194,11 @@ def download_all_klines(
             # 增量起点：若已有足够历史 bar，则从最后一条日期往前重叠 5 天补齐
             start_str = full_start_str
             old_bars: List[list] = []
-            if cached and not force and not needs_pepb_upgrade and len(cached.get("bars") or []) >= 60:
+            if cached and not force and not needs_pepb_upgrade and not legacy and len(cached.get("bars") or []) >= 60:
                 old_bars = cached["bars"]
-                last_dt_str = str(old_bars[-1][0])[:10]
+                # 从最后一条 Baostock 确认行算起，避免临时行之间留下缺口
+                confirmed = [b for b in old_bars if not adjust.is_provisional(b)] or old_bars
+                last_dt_str = str(confirmed[-1][0])[:10]
                 try:
                     last_dt = datetime.strptime(last_dt_str, "%Y-%m-%d") - timedelta(days=5)
                     start_str = last_dt.strftime("%Y-%m-%d")
@@ -202,11 +209,11 @@ def download_all_klines(
             try:
                 rs = bs.query_history_k_data_plus(
                     bs_code,
-                    "date,open,close,high,low,volume,amount,peTTM,pbMRQ",
+                    "date,open,close,high,low,volume,amount,peTTM,pbMRQ,preclose",
                     start_date=start_str,
                     end_date=end_str,
                     frequency="d",
-                    adjustflag="2",
+                    adjustflag="3",   # 不复权，读取时本地复权
                 )
                 if getattr(rs, "error_code", "") != "0":
                     stats["failed"] += 1
@@ -233,6 +240,7 @@ def download_all_klines(
                                 float(row[6]) if row[6] else 0.0,  # 元
                                 float(row[7]) if (len(row) > 7 and row[7] not in ("", None)) else None,  # peTTM
                                 float(row[8]) if (len(row) > 8 and row[8] not in ("", None)) else None,  # pbMRQ
+                                float(row[9]) if (len(row) > 9 and row[9] not in ("", None)) else None,  # preclose
                             ]
                         )
                     except Exception:
@@ -244,9 +252,7 @@ def download_all_klines(
                         bool(old_bars)
                         and not force
                         and not needs_pepb_upgrade
-                        and str(old_bars[-1][0]) == str(merged[-1][0])
-                        and float(old_bars[-1][2]) == float(merged[-1][2])
-                        and len(old_bars) == len(merged)
+                        and adjust.chain(merged) == old_bars
                     )
                     if unchanged:
                         stats["skipped"] += 1
@@ -391,6 +397,14 @@ def sync_daily_klines_from_tencent(
             continue
 
         last = old_bars[-1]
+        if adjust.is_raw(old_bars):
+            if str(last[0])[:10] == bar_dt and not adjust.is_provisional(last):
+                stats["skipped"] += 1      # 不用快照覆盖 Baostock 确认行
+                continue
+            # 只有与上一行相邻时昨收才能用于复权；中间缺日则留空，等 Baostock 补齐
+            prev = [b for b in old_bars if str(b[0])[:10] < bar_dt]
+            adjacent = prev and adjust.next_weekday(str(prev[-1][0])) == bar_dt
+            new_bar += [r.get("pre_close") if adjacent else None, None, 1]
         if (
             isinstance(last, list)
             and len(last) >= 7

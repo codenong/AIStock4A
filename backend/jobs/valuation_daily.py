@@ -25,6 +25,7 @@ if str(BACKEND_DIR) not in sys.path:
 from datasource.env_loader import load_dotenv_safe
 from datasource.global_market_fetcher import normalize_ashare_code
 from datasource.valuation_engine import ValuationStore, evaluate_stock_valuation
+from datasource import kline_store
 
 load_dotenv_safe()
 
@@ -72,7 +73,7 @@ def _collect_targets(
                     "sector": f"{item.get('sub_sector', '')} {item.get('theme', '')}".strip(),
                 }
 
-    klines = _read_json(data_dir / "raw" / "klines.json", {})
+    klines = kline_store.load_store(data_dir)
     if isinstance(klines, dict):
         for raw_code, series in klines.items():
             code = normalize_ashare_code(str(raw_code))

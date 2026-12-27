@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 
 from datasource.global_market_fetcher import OpenAICompatibleLLMClient, normalize_ashare_code
 from datasource.global_signals import GlobalTheme, search_global_news
+from datasource.units import tencent_hands
 from datasource.valuation_engine import (
     evaluate_stock_valuation,
     fetch_eastmoney_risk_notices,
@@ -222,6 +223,7 @@ def parse_tencent_batch_quotes(raw_text: str, industry_map: Optional[Dict[str, s
             name = str(parts[1] or "").strip()
             price = _to_float(parts[3])
             open_p = _to_float(parts[5])
+            pre_close = _to_float(parts[4])
             ts_raw = str(parts[30] or "").strip()
             trade_date = (
                 f"{ts_raw[:4]}-{ts_raw[4:6]}-{ts_raw[6:8]}"
@@ -230,7 +232,7 @@ def parse_tencent_batch_quotes(raw_text: str, industry_map: Optional[Dict[str, s
             )
             high_p = _to_float(parts[33])
             low_p = _to_float(parts[34])
-            vol_hands = _to_float(parts[36])  # 手
+            vol_hands = tencent_hands(code, _to_float(parts[36]))  # 手
             amt_wan = _to_float(parts[37])  # 万元
             turnover = _to_float(parts[38]) or 0.0
             pe_ttm = _to_float(parts[39])
@@ -248,6 +250,7 @@ def parse_tencent_batch_quotes(raw_text: str, industry_map: Optional[Dict[str, s
                     "price": round(price, 2),
                     "high": round(high_p, 2) if high_p else round(price, 2),
                     "low": round(low_p, 2) if low_p else round(price, 2),
+                    "pre_close": pre_close,
                     "volume_hands": vol_hands if vol_hands is not None else 0.0,
                     "pe_ttm": pe_ttm,
                     "pb": pb,

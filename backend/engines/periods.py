@@ -42,6 +42,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 
 from data_paths import DATA_DIR
+from datasource import kline_store
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RAW_KLINE = os.path.join(DATA_DIR, "raw", "klines.json")
 EXTRA_KLINE = os.path.join(DATA_DIR, "raw", "klines_extra.json")
@@ -147,6 +148,9 @@ def _from_chart_cache(code: str) -> list[dict]:
 def _candidates(code: str) -> list[tuple[list[dict], str]]:
     """[(日K, 来源说明)]，调用方取根数最多的一路"""
     out = []
+    if kline_store.is_stock(code):      # 个股只认 kline_cache
+        b = _from_nodes(kline_store.nodes(code))
+        return [(b, "TopDown 日K缓存")] if b else []
     v = _raw_all().get(code)
     nodes = v.get("nodes") if isinstance(v, dict) else v
     b = _from_nodes(nodes)
@@ -191,11 +195,9 @@ def _fetch_long(code: str) -> list[dict] | None:
     """
     from datasource import tencent as _tx
     try:
-        b = _tx._sina_kline(code, 640)          # 不复权，成交量单位是「股」
+        b = _tx._sina_kline(code, 640)          # 不复权，已换算为手
         if b and len(b) > MIN_BARS:
             bars = _from_nodes(b)
-            for x in bars:                      # 统一成「手」，与腾讯源口径一致
-                x["volume"] = (x.get("volume") or 0) / 100
             _fill_turnover(code, bars)
             return bars
     except Exception:
@@ -281,15 +283,19 @@ def _ensure_long(code: str) -> list[dict] | None:
 
 def _load_day(code: str) -> tuple[list[dict] | None, str]:
     """返回 (日K, 来源)；三级回退 + 短历史在线补长"""
+    if kline_store.is_stock(code):
+        kline_store.fetch_kline([code], 640, None)      # 缺失/过期时先同步
     cands = _candidates(code)
     if not cands:
+        if kline_store.is_stock(code):
+            return None, ""
         # 连图表缓存都没有（首次直接用 #period= 钩子打开）→ 只能现场抓
         long_bars = _ensure_long(code)
         if long_bars:
             return long_bars, "在线补齐的历史日K"
         return None, ""
     bars, source = max(cands, key=lambda x: len(x[0]))
-    if len(bars) < LONG_ENOUGH:
+    if len(bars) < LONG_ENOUGH and not kline_store.is_stock(code):
         long_bars = _ensure_long(code)
         if long_bars and len(long_bars) > len(bars):
             bars, source = long_bars, "在线补齐的历史日K"

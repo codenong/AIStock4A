@@ -93,6 +93,7 @@ def _code_state() -> dict:
 app = FastAPI(title="股票跟踪分析平台 API", version="0.1.0-M1")
 
 from routers.topdown_api import router as topdown_router
+from datasource import kline_store
 app.include_router(topdown_router)
 
 # 跨域只放行本机自访问（前端由本服务托管，页面与 API 同源，正常使用不依赖 CORS）。
@@ -1133,7 +1134,8 @@ def _build_chart(code: str) -> dict | None:
     try:
         safe_slug(code, "股票代码")     # 写缓存文件名同样要过穿越校验
         from datasource.base import clean_qfq_bars
-        bars, qsrc = clean_qfq_bars(code, 420, _src().fetch_kline, verbose=True)
+        bars, qsrc = clean_qfq_bars(
+            code, 420, lambda c, limit: kline_store.fetch_kline(c, limit, _src().fetch_kline), verbose=True)
         if not bars or qsrc == "unclean":
             return None
         _attach_turnover(code, bars)

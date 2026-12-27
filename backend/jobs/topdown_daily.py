@@ -45,6 +45,7 @@ from engines.execution_engine import MarketBar
 from engines.position_planner import PlannerConfig
 from engines.regime_gate import MarketBreadthSnapshot
 from engines.topdown_pipeline import DailyCycleSummary, TopDownPipeline, TopDownStateStore
+from datasource import kline_store
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DATA_ROOT = BACKEND_ROOT / "data"
@@ -181,8 +182,7 @@ def run_from_disk(
     topdown_dir = root / "topdown"
     topdown_dir.mkdir(parents=True, exist_ok=True)
 
-    klines_path = root / "raw" / "klines.json"
-    klines_raw = json.loads(klines_path.read_text(encoding="utf-8")) if klines_path.exists() else {}
+    klines_raw = kline_store.load_store(root)
     resolved_date_probe, _, _ = parse_bars_and_snapshots_from_dict(klines_raw, target_date=date)
     breadth_probe = load_breadth_from_sentiment(root / "raw" / "sentiment.json", date="")
     run_date = date or resolved_date_probe or breadth_probe.date or datetime.now().strftime("%Y-%m-%d")

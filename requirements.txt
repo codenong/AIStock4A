@@ -2,4 +2,5 @@ fastapi>=0.110.0
 uvicorn[standard]>=0.27.0
 pydantic>=2.5.0
 
+baostock
 akshare  # 新浪财务指标(BPS/净资产/扣非)

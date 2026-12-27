@@ -21,6 +21,7 @@ from pathlib import Path
 from statistics import median
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
 
+from datasource import adjust
 from datasource.global_market_fetcher import fetch_ashare_kline_tencent, normalize_ashare_code
 from datasource.local_data_adapter import _infer_weinstein_stage
 
@@ -884,10 +885,13 @@ def load_cached_kline(code: str, lookback: int = 750) -> List[list]:
             data = json.loads(p.read_text(encoding="utf-8"))
             bars = data.get("bars") or []
             if isinstance(bars, list) and bars:
-                return bars[-lookback:]
+                return adjust.view(bars)[-lookback:]
         except Exception:
             pass
 
+    from datasource.kline_store import is_stock
+    if is_stock(norm):
+        return []          # 个股只认 kline_cache
     raw_data = _load_raw_klines_cached(root / "raw" / "klines.json")
     series = raw_data.get(norm) or raw_data.get(norm[2:])
     if series:
