@@ -7,7 +7,7 @@ import urllib.request
 from datetime import date
 from pathlib import Path
 
-from datasource.domestic_feed import local_news
+from datasource.domestic_feed import local_news, normalize
 
 CN_DOMAINS = [
     "finance.sina.com.cn", "stock.qq.com", "news.qq.com", "stcn.com", "cs.com.cn",
@@ -35,7 +35,7 @@ def _tavily(query: str) -> list[dict]:
 
 def search_stock_risk_news(name: str, max_results: int = 3) -> list[str]:
     """只返回标题或正文里确实提到该股票的条目。"""
-    plain = "".join(str(name).split())  # 去掉名称里的空格，如“万 科Ａ”
+    plain = normalize(name)  # 如“万 科Ａ”→“万科a”、“*ST左江”→“st左江”
     if not plain:
         return []
     out = local_news(_root(), date.today().isoformat(), [plain])[:max_results]
@@ -48,6 +48,6 @@ def search_stock_risk_news(name: str, max_results: int = 3) -> list[str]:
         return out
     for r in results:
         title, content = str(r.get("title") or ""), str(r.get("content") or "")
-        if plain in "".join((title + content).split()):
+        if plain in normalize(title + content):
             out.append(f"[{r.get('url', '')}] {title}: {content[:200]}")
     return out[:max_results]

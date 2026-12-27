@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -47,9 +48,15 @@ def _line(item: dict) -> str:
     return f"{text.strip()}：{summary}" if summary else text.strip()
 
 
+def normalize(text: str) -> str:
+    """匹配用归一化：全角转半角，去掉空白和 *(*ST)，忽略大小写。"""
+    return re.sub(r"[\s*]+", "", unicodedata.normalize("NFKC", str(text))).casefold()
+
+
 def _match(item: dict, words: list[str]) -> bool:
     text = f"{item.get('title') or ''} {item.get('summary') or item.get('raw_summary') or ''}"
-    return any(w.lower() in text.lower() for w in words)
+    text = normalize(text)
+    return any(n and n in text for n in map(normalize, words))
 
 
 def _newest(items: list[dict]) -> list[str]:
