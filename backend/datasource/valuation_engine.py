@@ -1064,7 +1064,7 @@ def fetch_sina_financial_abstract(code: str) -> Dict[str, Dict[str, float]]:
 
 def _fill_bps_deduct(reports: List[Dict[str, Any]], code: str, cache_path: Optional[Path]) -> List[Dict[str, Any]]:
     """Baostock 不提供 BPS、净资产总额和扣非净利润，用新浪按报告期补齐；补不到则一天内不重试。"""
-    if not reports or all(r.get("equity") is not None and r.get("bps") is not None for r in reports):
+    if not reports or (reports[0].get("equity") is not None and reports[0].get("bps") is not None):
         return reports
     if time.time() - max(float(r.get("sina_checked") or 0.0) for r in reports) < 86400:
         return reports

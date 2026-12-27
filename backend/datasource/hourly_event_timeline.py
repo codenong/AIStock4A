@@ -347,10 +347,11 @@ class HourlyEventTimelineTracker:
                         for item in rec["timeline"][-5:]
                     ]
                     rec["latest_analysis"] = parsed.model_dump(mode="json")
+                    had_new = bool(rec.get("pending_analysis"))  # 本次分析里是否含未分析过的新消息
                     rec["pending_analysis"] = False
                     analyzed_events += 1
                     gap_str = getattr(parsed.expectation_gap, "value", str(parsed.expectation_gap))
-                    if gap_str in high_value_gaps and any(x.get("is_new") for x in rec["timeline"]):
+                    if had_new and gap_str in high_value_gaps:
                         impacts_txt = "、".join(
                             f"{imp.sub_sector}({imp.direction}/{imp.primary_horizon.value})"
                             for imp in (parsed.chain_impacts or [])[:4]
