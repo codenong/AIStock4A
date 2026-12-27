@@ -164,6 +164,37 @@ def summary_to_api_payload(summary: DailyCycleSummary) -> Dict[str, Any]:
     }
 
 
+class _CacheStamps:
+    """记录 LLM 缓存的生成批次(自然日|行情日)，任一变化即视为过期。
+
+    单独存 cache_meta.json，不改各缓存文件的格式。刷新失败时不打标记，
+    旧缓存继续兜底，下次运行自动重试。
+    """
+
+    def __init__(self, topdown_dir: Path, run_date: str, force: bool, dry_run: bool):
+        self.path = topdown_dir / "cache_meta.json"
+        self.stamp = f"{datetime.now():%Y-%m-%d}|{run_date}"
+        self.force = force
+        self.dry_run = dry_run
+        try:
+            self.data = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self.data = {}
+
+    def stale(self, name: str, cached: Any) -> bool:
+        return self.force or not cached or self.data.get(name) != self.stamp
+
+    def mark(self, name: str) -> None:
+        if not self.dry_run:
+            self.data[name] = self.stamp
+            self.path.write_text(json.dumps(self.data), encoding="utf-8")
+
+
+def _warn_stale(name: str, cached: Any) -> None:
+    if cached:
+        print(f"[WARN] {name} 本次未能刷新，沿用旧缓存", file=sys.stderr)
+
+
 def run_from_disk(
     *,
     date: Optional[str] = None,
@@ -189,11 +220,12 @@ def run_from_disk(
     breadth = load_breadth_from_sentiment(root / "raw" / "sentiment.json", date=run_date)
 
     active_llm = llm_client or OpenAICompatibleLLMClient()
+    stamps = _CacheStamps(topdown_dir, run_date, force, dry_run)
 
-    # 1. 自动拉取海外风向标 + Tavily + LLM 推演 (若当日尚未产出 chain_analyses.json 或 --force)
+    # 1. 自动拉取海外风向标 + Tavily + LLM 推演 (chain_analyses.json 过期或 --force)
     trigger_events = []
-    chain_analyses = [] if force else load_chain_analyses(topdown_dir / "chain_analyses.json")
-    if auto_fetch_global and (force or not chain_analyses):
+    chain_analyses = load_chain_analyses(topdown_dir / "chain_analyses.json")
+    if auto_fetch_global and stamps.stale("chain_analyses", chain_analyses):
         trigger_events, fetched_analyses = run_global_source_pipeline(
             date=run_date,
             quote_provider=quote_provider,
@@ -207,6 +239,9 @@ def run_from_disk(
                     json.dumps([a.model_dump(mode="json") for a in chain_analyses], ensure_ascii=False, indent=2),
                     encoding="utf-8",
                 )
+                stamps.mark("chain_analyses")
+        else:
+            _warn_stale("chain_analyses", chain_analyses)
 
     # 1.5 合并小时级观察事件时间线推演（如生物科技/核聚变/政治宏观新进展）
     pool_analyses = _merge_timeline_analyses(chain_analyses, topdown_dir / "event_timeline.json")
@@ -217,18 +252,23 @@ def run_from_disk(
     if not universe and pool_analyses:
         dyn_path = topdown_dir / "dynamic_candidates.json"
         candidates: List[SectorMemberMeta] = []
-        if not force and dyn_path.exists():
+        if dyn_path.exists():
             try:
                 candidates = [SectorMemberMeta(**item) for item in json.loads(dyn_path.read_text(encoding="utf-8"))]
             except Exception:
                 candidates = []
-        if auto_fetch_global and (force or not candidates):
-            candidates = discover_ashare_candidates_via_llm(pool_analyses, llm_client=active_llm)
-            if candidates and not dry_run:
-                dyn_path.write_text(
-                    json.dumps([asdict(c) for c in candidates], ensure_ascii=False, indent=2),
-                    encoding="utf-8",
-                )
+        if auto_fetch_global and stamps.stale("dynamic_candidates", candidates):
+            fetched = discover_ashare_candidates_via_llm(pool_analyses, llm_client=active_llm)
+            if not fetched:
+                _warn_stale("dynamic_candidates", candidates)
+            else:
+                candidates = fetched
+                if not dry_run:
+                    dyn_path.write_text(
+                        json.dumps([asdict(c) for c in candidates], ensure_ascii=False, indent=2),
+                        encoding="utf-8",
+                    )
+                    stamps.mark("dynamic_candidates")
         if candidates:
             bull_candidates = [c for c in candidates if getattr(c, "impact_direction", "利多") != "利空"]
             bear_candidates = [c for c in candidates if getattr(c, "impact_direction", "利多") == "利空"]
@@ -259,54 +299,69 @@ def run_from_disk(
         names_by_code=names_by_code,
     )
 
-    domestic_audits = [] if force else load_domestic_audits(topdown_dir / "domestic_audits.json")
-    if auto_fetch_global and chain_analyses and (force or not domestic_audits):
+    domestic_audits = load_domestic_audits(topdown_dir / "domestic_audits.json")
+    if auto_fetch_global and chain_analyses and stamps.stale("domestic_audits", domestic_audits):
         themes = list({a.theme.value for a in chain_analyses})
-        domestic_audits = run_domestic_audits_for_themes(
+        fetched_audits = run_domestic_audits_for_themes(
             themes=themes,
             domestic_headlines=[],
             rumor_items=[],
             llm_client=active_llm,
         )
-        if not dry_run and domestic_audits:
-            (topdown_dir / "domestic_audits.json").write_text(
-                json.dumps([d.model_dump(mode="json") for d in domestic_audits], ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
+        if not fetched_audits:
+            _warn_stale("domestic_audits", domestic_audits)
+        else:
+            domestic_audits = fetched_audits
+            if not dry_run:
+                (topdown_dir / "domestic_audits.json").write_text(
+                    json.dumps([d.model_dump(mode="json") for d in domestic_audits], ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+                stamps.mark("domestic_audits")
 
     # 2.4 强周期行业（航运/造船/养殖/化工）供需出清专项评估
     cyc_path = topdown_dir / "cyclical_status.json"
     cyc_rows = []
-    if cyc_path.exists() and not force:
+    if cyc_path.exists():
         try:
             cyc_rows = json.loads(cyc_path.read_text(encoding="utf-8"))
         except Exception:
             cyc_rows = []
-    if auto_fetch_global and (force or not cyc_rows):
-        cyc_rows = run_cyclical_sector_monitor(
+    if auto_fetch_global and stamps.stale("cyclical_status", cyc_rows):
+        fetched_cyc = run_cyclical_sector_monitor(
             date=run_date,
             llm_client=active_llm,
             prev_cyclical_path=topdown_dir / "cyclical_status.json",
             valuations_path=topdown_dir / "valuations.json",
             debug=debug,
         )
-        if cyc_rows and not dry_run:
-            cyc_path.write_text(json.dumps(cyc_rows, ensure_ascii=False, indent=2), encoding="utf-8")
+        if not fetched_cyc:
+            _warn_stale("cyclical_status", cyc_rows)
+        else:
+            cyc_rows = fetched_cyc
+            if not dry_run:
+                cyc_path.write_text(json.dumps(cyc_rows, ensure_ascii=False, indent=2), encoding="utf-8")
+                stamps.mark("cyclical_status")
 
     # 2.5 Polymarket 世界级事件前瞻预案 + Stage 40 概率拐点与双确认防守
     pm_path = topdown_dir / "polymarket_plans.json"
     pm_plans: List[Dict[str, Any]] = []
-    if pm_path.exists() and not force:
+    if pm_path.exists():
         try:
             pm_plans = json.loads(pm_path.read_text(encoding="utf-8"))
         except Exception:
             pm_plans = []
-    if auto_fetch_global and (force or not pm_plans):
-        pm_plans = PolymarketWorldRadar().build_scenario_plans(
+    pm_refreshed = False
+    if auto_fetch_global and stamps.stale("polymarket_plans", pm_plans):
+        fetched_pm = PolymarketWorldRadar().build_scenario_plans(
             date=run_date,
             llm_client=active_llm,
             debug=debug,
         )
+        if fetched_pm:
+            pm_plans, pm_refreshed = fetched_pm, True
+        else:
+            _warn_stale("polymarket_plans", pm_plans)
 
     pm_inflections = evaluate_polymarket_inflections(
         pm_plans,
@@ -316,6 +371,8 @@ def run_from_disk(
     )
     if pm_plans and not dry_run:
         pm_path.write_text(json.dumps(pm_plans, ensure_ascii=False, indent=2), encoding="utf-8")
+        if pm_refreshed:
+            stamps.mark("polymarket_plans")
 
     down_themes = {
         e.theme.value for e in trigger_events if getattr(e, "direction", "") == "DOWN"
