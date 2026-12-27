@@ -32,6 +32,7 @@ from datasource.valuation_engine import (
 from engines.regime_gate import RegimeGateEngine
 from jobs import hourly_macro_watch, topdown_daily, valuation_daily
 from datasource.sector_heat import run_sector_heat
+from datasource.sector_screener import run_sector_screener
 from jobs.download_klines_baostock import download_all_klines, sync_daily_klines_from_tencent
 
 router = APIRouter(prefix="/api/topdown", tags=["topdown"])
@@ -207,6 +208,15 @@ def topdown_overview() -> Dict[str, Any]:
 @router.get("/sector-heat")
 def topdown_sector_heat() -> Dict[str, Any]:
     path = _resolve_data_root() / "topdown" / "sector_heat.json"
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"asof": "", "sectors": []}
+
+
+@router.get("/sector-picks")
+def topdown_sector_picks() -> Dict[str, Any]:
+    path = _resolve_data_root() / "topdown" / "sector_picks.json"
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -449,6 +459,17 @@ def _daily_screener_worker() -> None:
             )
         except Exception as exc:
             print(f"[WARN] 定时行业热度异常: {exc}", file=sys.stderr, flush=True)
+        else:  # 热度成功才选股，避免用旧热度
+            try:
+                run_with_job_log(
+                    root,
+                    "sector_screener",
+                    lambda: run_sector_screener(root),
+                    trigger="schedule",
+                    summary_fn=lambda r: f"{r.get('asof','')} · 入选 {r.get('count',0)} 只 · AI送审 {r.get('ai_sent',0)} 沿用 {r.get('ai_reused',0)}",
+                )
+            except Exception as exc:
+                print(f"[WARN] 定时板块选股异常: {exc}", file=sys.stderr, flush=True)
 
 
 def start_daily_screener_background() -> bool:

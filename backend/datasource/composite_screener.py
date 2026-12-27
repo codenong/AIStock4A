@@ -405,6 +405,7 @@ def run_composite_screener(
     llm_client: Optional[OpenAICompatibleLLMClient] = None,
     notice_fetcher: Optional[Callable[[str], List[Dict[str, str]]]] = None,
     debug: bool = False,
+    prefilter_fn: Optional[Callable[[List[Dict[str, Any]]], List[Dict[str, Any]]]] = None,
 ) -> Dict[str, Any]:
     """执行三赛道连续打分 + 偏科惩罚选股，并对 Top SCREENER_TOP_LLM 发起唯一 1 次买方 LLM 复核。"""
     if top_llm is None:
@@ -419,7 +420,10 @@ def run_composite_screener(
         force_refresh=force_refresh,
         min_amount_yi=0.3,
     )
-    candidates = prefilter_three_tracks(raw_list, min_mv_yi=min_mv_yi, per_track_limit=per_track_limit)
+    if prefilter_fn is not None:
+        candidates = prefilter_fn(raw_list)
+    else:
+        candidates = prefilter_three_tracks(raw_list, min_mv_yi=min_mv_yi, per_track_limit=per_track_limit)
     if debug:
         print(f"[DEBUG] 三赛道初筛完成: 全市场 {len(raw_list)} 只 -> 合并候选 {len(candidates)} 只", file=sys.stderr)
 
