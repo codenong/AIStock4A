@@ -78,9 +78,16 @@ class Cand:
     impact_direction: str = "利多"
 
 
+class Theme(str):
+    value = "AI"
+
+    def __new__(cls):
+        return str.__new__(cls, "AI")
+
+
 class Model:
     def __init__(self, n):
-        self.n, self.theme = n, NS(value="AI")
+        self.n, self.theme = n, Theme()
         self.trigger_detail, self.event_summary, self.expectation_gap = "", str(n), "x"
 
     def model_dump(self, **kw):
@@ -103,7 +110,7 @@ def hit(key, value):
 td.load_chain_analyses = td.load_domestic_audits = loader
 td.run_global_source_pipeline = lambda **kw: ([], hit("chain", [Model(ver["n"])] if ver["n"] else []))
 td.discover_ashare_candidates_via_llm = lambda *a, **kw: hit("cand", [Cand(f"v{ver['n']}")] if ver["n"] else [])
-td.run_domestic_audits_for_themes = lambda **kw: hit("audit", [Model(ver["n"])] if ver["n"] else [])
+td.audit_themes = lambda **kw: hit("audit", ([Model(ver["n"])], []) if ver["n"] else ([], ["AI"]))
 td.SectorMemberMeta = Cand
 td.verify_and_enrich_dynamic_candidates = lambda c, k, **kw: ([], k)
 td.run = lambda **kw: None

@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional
 from contracts.chain_contract import ChainAnalysisOutput
 from contracts.domestic_sentiment import DomesticSentimentAudit
 from datasource.env_loader import load_dotenv_safe
+from datasource.domestic_feed import audit_themes
 from datasource.cyclical_monitor import run_cyclical_sector_monitor
 from datasource.polymarket_radar import PolymarketWorldRadar, evaluate_polymarket_inflections
 from datasource.valuation_engine import load_valuations_map
@@ -26,7 +27,6 @@ from datasource.notifier import notify_deltachat
 from datasource.global_market_fetcher import (
     OpenAICompatibleLLMClient,
     discover_ashare_candidates_via_llm,
-    run_domestic_audits_for_themes,
     run_global_source_pipeline,
     save_llm_sessions_to_disk,
     verify_and_enrich_dynamic_candidates,
@@ -300,24 +300,29 @@ def run_from_disk(
     )
 
     domestic_audits = load_domestic_audits(topdown_dir / "domestic_audits.json")
-    if auto_fetch_global and chain_analyses and stamps.stale("domestic_audits", domestic_audits):
-        themes = list({a.theme.value for a in chain_analyses})
-        fetched_audits = run_domestic_audits_for_themes(
-            themes=themes,
-            domestic_headlines=[],
-            rumor_items=[],
+    themes = sorted({a.theme.value for a in chain_analyses})
+    # 键里带主线名：主线变化即过期；旧版写入的默认结果也随之失效
+    audit_key = "domestic_audits:" + ",".join(themes)
+    if auto_fetch_global and chain_analyses and stamps.stale(audit_key, domestic_audits):
+        fetched_audits, failed = audit_themes(
+            root=root,
+            run_date=run_date,
+            chain_analyses=chain_analyses,
+            universe=universe,
+            klines=enriched_klines,
             llm_client=active_llm,
         )
-        if not fetched_audits:
-            _warn_stale("domestic_audits", domestic_audits)
-        else:
-            domestic_audits = fetched_audits
-            if not dry_run:
-                (topdown_dir / "domestic_audits.json").write_text(
-                    json.dumps([d.model_dump(mode="json") for d in domestic_audits], ensure_ascii=False, indent=2),
-                    encoding="utf-8",
-                )
-                stamps.mark("domestic_audits")
+        kept = [a for a in domestic_audits if a.theme in failed]
+        if kept:
+            _warn_stale("domestic_audits", kept)
+        domestic_audits = fetched_audits + kept
+        if not dry_run:
+            (topdown_dir / "domestic_audits.json").write_text(
+                json.dumps([d.model_dump(mode="json") for d in domestic_audits], ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            if len(fetched_audits) == len(themes):
+                stamps.mark(audit_key)
 
     # 2.4 强周期行业（航运/造船/养殖/化工）供需出清专项评估
     cyc_path = topdown_dir / "cyclical_status.json"

@@ -781,52 +781,40 @@ def run_domestic_audits_for_themes(
     domestic_headlines: List[str],
     rumor_items: List[str],
     llm_client: Optional[OpenAICompatibleLLMClient] = None,
+    sector_high_stagnation: bool = False,
 ) -> List[DomesticSentimentAudit]:
-    """针对活跃主线执行国内舆情防迷魂药审计（无 LLM Key 或无新闻时安全返回默认通过对象）。"""
+    """针对主线执行国内舆情防迷魂药审计。
+
+    无 LLM Key、无新闻或调用失败时不产出该主线的结果(下游按未审计处理，不拦截)。
+    """
     llm = llm_client or OpenAICompatibleLLMClient()
     audits: List[DomesticSentimentAudit] = []
+    if not llm.available or (not domestic_headlines and not rumor_items):
+        return audits
     for theme in themes:
-        if not llm.available or (not domestic_headlines and not rumor_items):
-            audits.append(
-                DomesticSentimentAudit(
-                    theme=theme,
-                    rumor_density="稀疏",
-                    consensus_tone="分歧较大",
-                    sector_high_stagnation=False,
-                    regulatory_cooling=False,
-                )
-            )
-            continue
         try:
             prompt = build_domestic_audit_prompt(
                 theme=theme,
                 domestic_headlines=domestic_headlines[:8],
                 rumor_items=rumor_items[:8],
-                sector_high_stagnation=False,
+                sector_high_stagnation=sector_high_stagnation,
             )
             if hasattr(llm, "chat_and_validate"):
-                audits.append(
-                    llm.chat_and_validate(
-                        DOMESTIC_AUDIT_SYSTEM_PROMPT,
-                        prompt,
-                        DomesticSentimentAudit.model_validate_json,
-                        max_retries=1,
-                        tag=f"audit:{theme}",
-                    )
+                audit = llm.chat_and_validate(
+                    DOMESTIC_AUDIT_SYSTEM_PROMPT,
+                    prompt,
+                    DomesticSentimentAudit.model_validate_json,
+                    max_retries=1,
+                    tag=f"audit:{theme}",
                 )
             else:
                 raw = llm.chat_json(DOMESTIC_AUDIT_SYSTEM_PROMPT, prompt)
-                audits.append(DomesticSentimentAudit.model_validate_json(raw))
-        except Exception:
-            audits.append(
-                DomesticSentimentAudit(
-                    theme=theme,
-                    rumor_density="稀疏",
-                    consensus_tone="分歧较大",
-                    sector_high_stagnation=False,
-                    regulatory_cooling=False,
-                )
-            )
+                audit = DomesticSentimentAudit.model_validate_json(raw)
+            # 主线名和滞涨是程序算出的事实，不采用模型改写的值(下游按主线名匹配)
+            audits.append(audit.model_copy(
+                update={"theme": theme, "sector_high_stagnation": sector_high_stagnation}))
+        except Exception as exc:
+            print(f"[WARN] {theme} 舆情审计失败: {type(exc).__name__}: {exc}", flush=True)
     return audits
 
 
