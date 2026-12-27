@@ -20,15 +20,23 @@ def ev(code, **kw):
 fin = lambda c: [{"report_date": "2026-09-30", "roe_pct": int(c[-2:]) * 2, "net_profit": 1.0, "debt_ratio": 30}]
 class LLM:
     available, calls = True, 0
+    rel = 0
     def chat_json(self, system, user):
+        d = json.loads(user)
+        if "companies" in d:
+            LLM.rel += 1
+            return json.dumps({"items": [{"code": x["code"], "level": "低" if x["code"] == "sh600009" else "高", "reason": "r"} for x in d["companies"]]})
         LLM.calls += 1
-        c = json.loads(user)["candidates"]
+        c = d["candidates"]
         return json.dumps({"items": [{"code": x["code"], "quality_tier": "核心优质", "moat_logic": "a", "profit_purity": "b"} for x in c]})
 kw = dict(cons_fn=cons, snapshot_fn=snap, evaluator_fn=ev, financial_fetcher=fin, llm=LLM(),
-          notice_fn=lambda c: [], news_fn=lambda n, max_results=3: [])
+          notice_fn=lambda c: [], news_fn=lambda n, max_results=3: [], business_fn=lambda c: "软件")
 a = ss.run_sector_screener(root, **kw)
 assert [s["name"] for s in a["sectors"]] == ["软件"] and "稀土" in a["warning"], a
 assert a["sectors"][0]["passed"] == 10 and 1 <= a["count"] <= 4 and a["ai_sent"] == a["count"], a
 b = ss.run_sector_screener(root, **kw)
 assert b["ai_sent"] == 0 and b["ai_reused"] == b["count"] == a["count"] and LLM.calls == 1, b
+sec = b["sectors"][0]
+assert sec["related"] == 9 and len(sec["unrelated"]) == 1 and "sh600009" not in [p["code"] for p in sec["picks"]], sec
+assert LLM.rel == 1, LLM.rel  # 第二次走缓存
 print("OK", a["count"])

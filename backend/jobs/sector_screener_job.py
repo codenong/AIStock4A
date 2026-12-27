@@ -13,10 +13,12 @@ def main() -> int:
     root = Path(env) if env else Path(__file__).resolve().parents[1] / "data"
     r = run_sector_screener(root, use_llm="--no-ai" not in sys.argv)
     for s in r["sectors"]:
-        print(f"\n{s['name']} 热度{s['heat']} 已{s['days_in']}天 · 成分{s['members']} 通过排雷{s['passed']} 入选{len(s['picks'])}")
+        print(f"\n{s['name']} 热度{s['heat']} 已{s['days_in']}天 · 成分{s['members']} 通过排雷{s['passed']} 主业相关{s['related']} 入选{len(s['picks'])}")
         for p in s["picks"]:
             ai = p.get("ai") or {}
-            print(f"  {p['code']} {p['name']}  质量{p['quality_score']} 性价比{p['value_score']} PE{p['pe_ttm']}  {ai.get('quality_tier', '未复核')}")
+            print(f"  {p['code']} {p['name']}  质量{p['quality_score']} 性价比{p['value_score']} PE{p['pe_ttm']}  相关度{p['relevance']}  {ai.get('quality_tier', '未复核')}")
+        if s["unrelated"]:
+            print("  已剔除(相关度低): " + "、".join(s["unrelated"]))
     print(f"\nAI 送审 {r['ai_sent']} 只，沿用 {r['ai_reused']} 只。{r['warning']}")
     return 0
 

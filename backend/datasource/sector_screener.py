@@ -16,6 +16,56 @@ from datasource.stock_risk_news import search_stock_risk_news
 from datasource.valuation_engine import fetch_eastmoney_risk_notices, fetch_financial_reports
 
 REJECT = ("淘汰", "伪增长")
+RELEVANCE_TTL_DAYS = 180
+RELEVANCE_PROMPT = """你是A股行业分析助手。判断每家公司的主营业务与给定板块的相关度。
+只依据输入里的主营业务和产品信息；信息缺失时按你的了解判断，并在 reason 里写“依据不足”。
+高：该板块业务是公司的核心主业。中：是重要业务之一，或处于该板块紧密的上下游。低：只是少量涉及、蹭概念，或主业属于别的行业。
+只输出 JSON：{"items":[{"code":"与输入一致","level":"高|中|低","reason":"30字以内"}]}"""
+
+
+def _fetch_business(code: str) -> str:
+    """同花顺主营介绍(经 akshare)。"""
+    import akshare as ak
+
+    time.sleep(0.3)
+    row = ak.stock_zyjs_ths(symbol=code[2:]).iloc[0]
+    return "；".join(str(row.get(k) or "") for k in ("主营业务", "产品名称"))[:200]
+
+
+def relevance(root: Path, sector: str, items: list, *, llm=None, business_fn=None) -> str:
+    """给 items 标 relevance。只把没判断过或过期的送 AI；llm=None 时只用缓存。返回告警文字。"""
+    path = root / "topdown" / "sector_relevance.json"
+    cache = _read(path, {})
+
+    def valid(e):  # 手工改过的(manual)永久有效
+        return e and (e.get("manual") or time.time() - e.get("ts", 0) < RELEVANCE_TTL_DAYS * 86400)
+
+    todo = [it for it in items if not valid(cache.get(f"{sector}|{it['code']}"))]
+    warning = ""
+    if todo and llm is not None and llm.available:
+        payload = []
+        for it in todo:
+            try:
+                business = (business_fn or _fetch_business)(it["code"])
+            except Exception:
+                business = ""
+            payload.append({"code": it["code"], "name": it["name"], "business": business})
+        try:
+            for i in range(0, len(payload), 30):
+                raw = llm.chat_json(RELEVANCE_PROMPT, json.dumps(
+                    {"sector": sector, "companies": payload[i:i + 30]}, ensure_ascii=False))
+                for v in json.loads(raw[raw.find("{"): raw.rfind("}") + 1])["items"]:
+                    code = normalize_ashare_code(v.get("code", ""))
+                    if code and v.get("level") in ("高", "中", "低"):
+                        cache[f"{sector}|{code}"] = {"level": v["level"], "reason": str(v.get("reason", ""))[:60],
+                                                     "ts": time.time()}
+        except Exception as exc:
+            warning = f"{sector}相关度判断失败: {str(exc)[:100]}"
+        _write(path, cache)
+    for it in items:
+        e = cache.get(f"{sector}|{it['code']}") or {}
+        it["relevance"], it["relevance_reason"] = e.get("level", "未判断"), e.get("reason", "")
+    return warning
 
 
 def _read(path: Path, default):
@@ -156,7 +206,8 @@ def review(root: Path, picks: list, cfg: dict, *, llm=None, notice_fn=None, news
 
 
 def run_sector_screener(data_root: Path, *, use_llm: bool = True, config: Path = CONFIG, cons_fn=None,
-                        snapshot_fn=None, evaluator_fn=None, financial_fetcher=None, **review_kw) -> dict:
+                        snapshot_fn=None, evaluator_fn=None, financial_fetcher=None, llm=None,
+                        business_fn=None, **review_kw) -> dict:
     root = Path(data_root)
     cfg = json.loads(Path(config).read_text(encoding="utf-8"))
     pick = cfg["pick"]
@@ -180,14 +231,21 @@ def run_sector_screener(data_root: Path, *, use_llm: bool = True, config: Path =
             evaluator_fn=evaluator_fn,
             financial_fetcher=_progress(financial_fetcher or fetch_financial_reports, s["name"]))
         passed = res["items"]
-        chosen = rank_in_sector(passed, pick["top_pct"], pick["per_sector"])
+        # 先剔除与板块关系弱的，再排名，名额留给主业相关的公司
+        msg = relevance(root, s["name"], passed, llm=(llm or OpenAICompatibleLLMClient()) if use_llm else None,
+                        business_fn=business_fn)
+        if msg:
+            problems.append(msg)
+        related = [x for x in passed if x["relevance"] != "低"]
+        chosen = rank_in_sector(related, pick["top_pct"], pick["per_sector"])
         for it in chosen:
             reps = (financial_fetcher or fetch_financial_reports)(it["code"]) or []
             it["sector"], it["report_date"] = s["name"], str(reps[0].get("report_date", ""))[:10] if reps else ""
         sectors.append({"name": s["name"], "heat": s["heat"], "days_in": s["days_in"],
-                        "members": len(rows), "passed": len(passed), "picks": chosen})
+                        "members": len(rows), "passed": len(passed), "related": len(related), "picks": chosen,
+                        "unrelated": [f"{x['name']}({x['relevance_reason']})" for x in passed if x["relevance"] == "低"]})
     picks = list({it["code"]: it for s in sectors for it in s["picks"]}.values())
-    stats = review(root, picks, pick, **review_kw) if use_llm and picks else {"reused": 0, "sent": 0, "warning": ""}
+    stats = review(root, picks, pick, llm=llm, **review_kw) if use_llm and picks else {"reused": 0, "sent": 0, "warning": ""}
     verdict = {it["code"]: it.get("ai") for it in picks}
     for s in sectors:
         for it in s["picks"]:
