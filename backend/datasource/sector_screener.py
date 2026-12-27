@@ -73,6 +73,17 @@ def _prefilter(min_mv: float):
     return run
 
 
+def _progress(fetch, sector: str):
+    done = [0]
+
+    def run(code):
+        done[0] += 1
+        if done[0] % 10 == 0:
+            print(f"[板块] {sector}: 已处理 {done[0]} 只", flush=True)
+        return fetch(code)
+    return run
+
+
 def rank_in_sector(items: list, top_pct: float, limit: int) -> list:
     """质量分、性价比分都在板块内前 top_pct 的股票。"""
     n = len(items)
@@ -162,10 +173,12 @@ def run_sector_screener(data_root: Path, *, use_llm: bool = True, config: Path =
         except Exception as exc:
             problems.append(f"{s['name']}: {type(exc).__name__}: {str(exc)[:100]}")
             continue
+        print(f"[板块] {s['name']}: 成分 {len(rows)} 只", flush=True)
         res = run_composite_screener(
             data_root=None, snapshot_list_fetcher=lambda r=rows: r, prefilter_fn=_prefilter(pick["min_mv_yi"]),
             use_llm=False, top_llm=10000, max_per_industry=0,
-            evaluator_fn=evaluator_fn, financial_fetcher=financial_fetcher)
+            evaluator_fn=evaluator_fn,
+            financial_fetcher=_progress(financial_fetcher or fetch_financial_reports, s["name"]))
         passed = res["items"]
         chosen = rank_in_sector(passed, pick["top_pct"], pick["per_sector"])
         for it in chosen:

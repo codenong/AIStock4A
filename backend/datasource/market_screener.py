@@ -139,11 +139,11 @@ def _build_em_headers() -> Dict[str, str]:
 def fetch_universe_via_baostock(
     data_root: Optional[Path] = None,
     *,
-    cache_ttl_sec: int = 7 * 86400,
+    cache_ttl_sec: int = 30 * 86400,
 ) -> List[Dict[str, str]]:
     """
     通过 Baostock 仅用 1 次查询获取全市场 A 股代码与行业分类（无反爬），
-    并本地缓存 7 天（data/topdown/universe_cache.json），避免重复请求。
+    并本地缓存 30 天（data/topdown/universe_cache.json），避免重复请求。
     """
     cache_path = (Path(data_root) / "topdown" / "universe_cache.json") if data_root else None
     if cache_path and cache_path.exists():

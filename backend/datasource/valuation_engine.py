@@ -955,11 +955,11 @@ def _resolve_ve_data_root() -> Path:
 
 
 def _financial_cache_ttl_sec(now: Optional[datetime] = None) -> int:
-    """财报披露季（1/4/8/10月）缩短为 3 天，其余非披露月缓存 21 天。"""
+    """只在本地缺应披露的报告期时才用到。披露季(1/4/8/10月) 7 天，其余 30 天。"""
     month = (now or datetime.now()).month
     if month in (1, 4, 8, 10):
-        return 3 * 86400
-    return 21 * 86400
+        return 7 * 86400
+    return 30 * 86400
 
 
 def _expected_latest_report_date(now: Optional[datetime] = None) -> str:
@@ -1007,11 +1007,11 @@ def _report_date_to_yq(report_date: str) -> Optional[tuple[int, int]]:
 
 
 def _dividend_cache_ttl_sec(now: Optional[datetime] = None) -> int:
-    """分红派息集中期（4~8月）缓存 14 天，其余月份缓存 30 天。"""
+    """分红派息集中期（4~8月）缓存 30 天，其余月份缓存 90 天。"""
     month = (now or datetime.now()).month
     if month in (4, 5, 6, 7, 8):
-        return 14 * 86400
-    return 30 * 86400
+        return 30 * 86400
+    return 90 * 86400
 
 
 def _read_disk_cache(path: Path, ttl_sec: int) -> Any:
@@ -1063,10 +1063,10 @@ def fetch_sina_financial_abstract(code: str) -> Dict[str, Dict[str, float]]:
 
 
 def _fill_bps_deduct(reports: List[Dict[str, Any]], code: str, cache_path: Optional[Path]) -> List[Dict[str, Any]]:
-    """Baostock 不提供 BPS、净资产总额和扣非净利润，用新浪按报告期补齐；补不到则一天内不重试。"""
+    """Baostock 不提供 BPS、净资产总额和扣非净利润，用新浪按报告期补齐；补不到则 7 天内不重试。"""
     if not reports or (reports[0].get("equity") is not None and reports[0].get("bps") is not None):
         return reports
-    if time.time() - max(float(r.get("sina_checked") or 0.0) for r in reports) < 86400:
+    if time.time() - max(float(r.get("sina_checked") or 0.0) for r in reports) < 7 * 86400:
         return reports
     try:
         src_map = fetch_sina_financial_abstract(code)
@@ -1168,13 +1168,17 @@ def fetch_dividend_history(code: str, years: int = 3, use_cache: bool = True) ->
     if use_cache and cache_path is not None:
         cached = _read_disk_cache(cache_path, _dividend_cache_ttl_sec())
         if isinstance(cached, (int, float)):
-            return float(cached)
+            if cached >= 0:
+                return float(cached)
+            # -1 表示没查到(可能是接口故障)，只缓存 7 天
+            if _read_disk_cache(cache_path, 7 * 86400) is not None:
+                return None
 
     div = fetch_baostock_dividend_history(code, years=years)
     if div is None:
         div = fetch_eastmoney_dividend_history(code, years=years)
-    if div is not None and use_cache and cache_path is not None:
-        _write_disk_cache(cache_path, norm, div)
+    if use_cache and cache_path is not None:
+        _write_disk_cache(cache_path, norm, -1.0 if div is None else div)
     return div
 
 
@@ -1184,6 +1188,7 @@ def fetch_eastmoney_upcoming_unlocks(
     days_ahead: int = 60,
     today: Optional[str] = None,
     timeout: float = 6.0,
+    raise_errors: bool = False,
 ) -> List[Dict[str, Any]]:
     """拉取东财 RPT_LIFT_STAGE 未来 N 天内的限售股解禁记录。"""
     norm = normalize_ashare_code(code)
@@ -1225,7 +1230,48 @@ def fetch_eastmoney_upcoming_unlocks(
                 out.append({"free_date": fdt, "free_ratio_pct": round(ratio, 2)})
         return out
     except Exception:
+        if raise_errors:
+            raise
         return []
+
+
+_UNLOCK_FAILS = {"count": 0, "since": 0.0}
+UNLOCK_TTL_SEC, UNLOCK_MAX_FAILS = 7 * 86400, 5
+
+
+def fetch_upcoming_unlocks_cached(code: str, *, days_ahead: int = 60) -> List[Dict[str, Any]]:
+    """本地缓存 7 天；请求失败用旧缓存；连续失败 5 次后一小时内不再请求。"""
+    norm = normalize_ashare_code(code)
+    if not norm:
+        return []
+    path = _resolve_ve_data_root() / "topdown" / "unlock_cache" / f"{norm}.json"
+    today = datetime.now().strftime("%Y-%m-%d")
+    end = (datetime.now() + timedelta(days=days_ahead)).strftime("%Y-%m-%d")
+
+    def window(rows):
+        return [r for r in rows or [] if today <= r.get("free_date", "") <= end]
+
+    fresh = _read_disk_cache(path, UNLOCK_TTL_SEC)
+    if fresh is not None:
+        return window(fresh)
+    stale = (_read_disk_cache_raw(path) or {}).get("data")
+    if _UNLOCK_FAILS["count"] >= UNLOCK_MAX_FAILS:
+        if time.time() - _UNLOCK_FAILS["since"] < 3600:
+            return window(stale)
+        _UNLOCK_FAILS["count"] = 0
+    try:
+        # 多取 30 天，缓存期内窗口仍然完整
+        rows = fetch_eastmoney_upcoming_unlocks(norm, days_ahead=days_ahead + 30, raise_errors=True)
+    except Exception as exc:
+        _UNLOCK_FAILS["count"] += 1
+        _UNLOCK_FAILS["since"] = time.time()
+        if _UNLOCK_FAILS["count"] == UNLOCK_MAX_FAILS:
+            print(f"[WARN] 解禁接口连续失败({type(exc).__name__})，一小时内跳过；无缓存的股票未做解禁排雷",
+                  file=sys.stderr, flush=True)
+        return window(stale)
+    _UNLOCK_FAILS["count"] = 0
+    _write_disk_cache(path, norm, rows)
+    return window(rows)
 
 
 def _annualize_revenue(revenue: Optional[float], report_date: str) -> Optional[float]:
@@ -1534,7 +1580,7 @@ def evaluate_stock_valuation(
                     shrink_pct = (1.0 - float(reports[0][key]) / peak) * 100.0
                     warnings.append(f"净资产较2年内高点缩水{shrink_pct:.0f}%(历史PB分位失真)")
 
-        uf = unlock_fetcher or fetch_eastmoney_upcoming_unlocks
+        uf = unlock_fetcher or fetch_upcoming_unlocks_cached
         unlocks = uf(norm) or []
         for u in unlocks:
             ratio = float(u.get("free_ratio_pct") or 0.0)
