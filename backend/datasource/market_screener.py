@@ -24,7 +24,7 @@ from typing import Any, Callable, Dict, List, Optional
 from pydantic import BaseModel, Field
 
 from datasource.global_market_fetcher import OpenAICompatibleLLMClient, normalize_ashare_code
-from datasource.global_signals import GlobalTheme, search_global_news
+from datasource.stock_risk_news import search_stock_risk_news
 from datasource.units import tencent_hands
 from datasource.valuation_engine import (
     evaluate_stock_valuation,
@@ -883,7 +883,7 @@ def run_market_screener(
                 pass
             news_snips = []
             try:
-                news_snips = search_global_news(f"{it['name']} 业绩 预期差 减持 风险", theme=GlobalTheme.AI_RACE, max_results=3)
+                news_snips = search_stock_risk_news(it['name'], max_results=3)
             except Exception:
                 pass
             ctx_list.append(

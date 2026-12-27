@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from datasource import adjust
+from datasource.trade_calendar import prev_trade_date
 from datasource.env_loader import load_dotenv_safe
 from datasource.global_market_fetcher import normalize_ashare_code
 from datasource.market_screener import _is_excluded_financial, _is_premarket_zero_volume, _load_or_fetch_snapshot_list, fetch_universe_via_baostock
@@ -361,6 +362,7 @@ def sync_daily_klines_from_tencent(
     today_fallback = datetime.now().strftime("%Y-%m-%d")
     stats = {"total": 0, "appended": 0, "skipped": 0, "backfilled": 0, "blacklisted": 0, "failed": 0, "premarket_aborted": False}
     need_backfill: List[str] = []
+    prev_days: Dict[str, Optional[str]] = {}
 
     for r in rows:
         code = normalize_ashare_code(str(r.get("code") or ""))
@@ -401,9 +403,15 @@ def sync_daily_klines_from_tencent(
             if str(last[0])[:10] == bar_dt and not adjust.is_provisional(last):
                 stats["skipped"] += 1      # 不用快照覆盖 Baostock 确认行
                 continue
-            # 只有与上一行相邻时昨收才能用于复权；中间缺日则留空，等 Baostock 补齐
+            # 只有与上一行是相邻交易日时昨收才能用于复权；中间缺日则留空，等 Baostock 补齐
             prev = [b for b in old_bars if str(b[0])[:10] < bar_dt]
-            adjacent = prev and adjust.next_weekday(str(prev[-1][0])) == bar_dt
+            if bar_dt not in prev_days:
+                prev_days[bar_dt] = prev_trade_date(bar_dt, root)
+            last_dt = str(prev[-1][0])[:10] if prev else ""
+            if prev_days[bar_dt]:
+                adjacent = last_dt == prev_days[bar_dt]
+            else:  # 日历不可用时退回按工作日判断
+                adjacent = prev and adjust.next_weekday(last_dt) == bar_dt
             new_bar += [r.get("pre_close") if adjacent else None, None, 1]
         if (
             isinstance(last, list)
