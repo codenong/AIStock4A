@@ -136,10 +136,9 @@
     "states": [
       "放量走强"
     ],
-    "top_pct": 0.4,
     "per_sector": 5,
     "min_mv_yi": 30,
-    "ai_daily_cap": 15,
+    "ai_daily_cap": 20,
     "ai_ttl_days": 30
   }
 }

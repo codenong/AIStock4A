@@ -33,7 +33,7 @@ kw = dict(cons_fn=cons, snapshot_fn=snap, evaluator_fn=ev, financial_fetcher=fin
           notice_fn=lambda c: [], news_fn=lambda n, max_results=3: [], business_fn=lambda c: "软件")
 a = ss.run_sector_screener(root, **kw)
 assert [s["name"] for s in a["sectors"]] == ["软件"] and "稀土" in a["warning"], a
-assert a["sectors"][0]["passed"] == 10 and 1 <= a["count"] <= 4 and a["ai_sent"] == a["count"], a
+assert a["sectors"][0]["passed"] == 10 and a["count"] == 5 and a["ai_sent"] == a["count"], a
 b = ss.run_sector_screener(root, **kw)
 assert b["ai_sent"] == 0 and b["ai_reused"] == b["count"] == a["count"] and LLM.calls == 1, b
 sec = b["sectors"][0]

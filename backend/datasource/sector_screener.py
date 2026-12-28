@@ -1,4 +1,4 @@
-"""热度板块内选股：指数成分 → 硬排雷和打分(复用三赛道) → 板块内质量/性价比排名 → AI 只审有变化的。"""
+"""热度板块内选股：指数成分 → 硬排雷和打分(复用三赛道) → 板块内按综合分排名 → AI 只审有变化的。"""
 from __future__ import annotations
 
 import hashlib
@@ -134,17 +134,9 @@ def _progress(fetch, sector: str):
     return run
 
 
-def rank_in_sector(items: list, top_pct: float, limit: int) -> list:
-    """质量分、性价比分都在板块内前 top_pct 的股票。"""
-    n = len(items)
-    if not n:
-        return []
-    keep = max(1, round(n * top_pct))
-    q_cut = sorted((x["quality_score"] for x in items), reverse=True)[keep - 1]
-    v_cut = sorted((x["value_score"] for x in items), reverse=True)[keep - 1]
-    both = [x for x in items if x["quality_score"] >= q_cut and x["value_score"] >= v_cut]
-    both.sort(key=lambda x: x["quality_score"] + x["value_score"], reverse=True)
-    return both[:limit]
+def rank_in_sector(items: list, limit: int) -> list:
+    """与三赛道选股一致：综合分 = 0.45质量 + 0.40性价比 + 0.15资金 - 0.15|质量-性价比|；增速未放缓的优先。"""
+    return sorted(items, key=lambda x: (not x.get("growth_decelerating"), x["total_score"]), reverse=True)[:limit]
 
 
 def _fingerprint(report_date: str, notices: list) -> str:
@@ -237,7 +229,7 @@ def run_sector_screener(data_root: Path, *, use_llm: bool = True, config: Path =
         if msg:
             problems.append(msg)
         related = [x for x in passed if x["relevance"] != "低"]
-        chosen = rank_in_sector(related, pick["top_pct"], pick["per_sector"])
+        chosen = rank_in_sector(related, pick["per_sector"])
         for it in chosen:
             reps = (financial_fetcher or fetch_financial_reports)(it["code"]) or []
             it["sector"], it["report_date"] = s["name"], str(reps[0].get("report_date", ""))[:10] if reps else ""
@@ -250,7 +242,11 @@ def run_sector_screener(data_root: Path, *, use_llm: bool = True, config: Path =
     for s in sectors:
         for it in s["picks"]:
             it["ai"] = verdict.get(it["code"])
-        s["picks"] = [it for it in s["picks"] if (it["ai"] or {}).get("quality_tier") not in REJECT]
+        out = [it for it in s["picks"] if (it["ai"] or {}).get("quality_tier") in REJECT]
+        s["rejected"] = [f"{it['name']}({it['ai'].get('moat_logic', '')})" for it in out]
+        s["picks"] = [it for it in s["picks"] if it not in out]
+        s["picks"].sort(key=lambda x: ((x["ai"] or {}).get("quality_tier") == "核心优质",
+                                       not x.get("growth_decelerating"), x["total_score"]), reverse=True)
     warning = "; ".join(filter(None, [stats["warning"]] + problems))
     if problems:
         print(f"[WARN] 板块选股跳过: {problems}", file=sys.stderr)
