@@ -1,4 +1,4 @@
-"""快讯后台: 按间隔采集；08:30 归并，19:30 归并并倒查热度板块。
+"""快讯后台(来源见 config/news_feeds.json): 按间隔采集；08:30 归并，19:30 归并并倒查热度板块。
 手动: PYTHONPATH=backend python -m jobs.news_flow [collect|digest]"""
 from __future__ import annotations
 

@@ -1,21 +1,39 @@
-"""中文快讯采集与存储(SQLite，不调用 AI)。时间一律为北京时间字符串。"""
+"""快讯采集与存储: 海外 RSS + 国内快讯(SQLite，不调用 AI)。时间一律为北京时间字符串。"""
 from __future__ import annotations
 
 import hashlib
+import html
+import json
 import re
 import sqlite3
 import sys
+import urllib.request
+import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 BJ = timezone(timedelta(hours=8))
 KEEP_DAYS = 90
-# 来源 → (akshare 接口候选名, 采集间隔秒)
-SOURCES = {
+# 国内来源 → (akshare 接口候选名, 采集间隔秒)
+DOMESTIC_SOURCES = {
     "cls": (("stock_info_global_cls", "stock_news_global_cls"), 300),
     "sina": (("stock_info_global_sina", "stock_news_global_sina"), 300),
     "em": (("stock_info_global_em", "stock_news_global_em"), 3600),
 }
+FEEDS_CONFIG = Path(__file__).resolve().parents[1] / "config" / "news_feeds.json"
+
+
+def load_sources(config: Path = FEEDS_CONFIG) -> dict:
+    """启用的来源: 国内项是接口名元组，RSS 项是网址。"""
+    cfg = json.loads(Path(config).read_text(encoding="utf-8"))
+    out = {k: DOMESTIC_SOURCES[k] for k in cfg.get("domestic", [])}
+    out.update({k: (url, cfg.get("rss_interval_sec", 300)) for k, url in cfg.get("rss", {}).items()})
+    return out
+
+
+SOURCES = load_sources()
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS news(id INTEGER PRIMARY KEY, hash TEXT UNIQUE, source TEXT, published_at TEXT,
   fetched_at TEXT, content TEXT, url TEXT, analyzed INTEGER DEFAULT 0, event_id INTEGER);
@@ -60,6 +78,38 @@ def parse_rows(source: str, records: list) -> list:
     return out
 
 
+def parse_feed(xml: bytes) -> list:
+    """RSS 2.0 / Atom → [{published_at(北京时间), content, url}]。没有发布时间的条目丢弃。"""
+    out = []
+    for node in ET.fromstring(xml).iter():
+        if node.tag.split("}")[-1] not in ("item", "entry"):
+            continue
+        fields = {c.tag.split("}")[-1]: (c.text or "").strip() or c.get("href", "") for c in node}
+        raw = fields.get("pubDate") or fields.get("published") or fields.get("updated") or fields.get("date") or ""
+        try:
+            try:
+                dt = parsedate_to_datetime(raw)
+            except (TypeError, ValueError):
+                dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        dt = (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).astimezone(BJ)
+        body = re.sub(r"<[^>]+>", " ", html.unescape(fields.get("description") or fields.get("summary") or ""))
+        content = " ".join(f"{fields.get('title', '')}. {body}".split())[:400]
+        if fields.get("title"):
+            out.append({"published_at": stamp(dt), "content": content, "url": fields.get("link", "")})
+    return out
+
+
+def fetch_rss(url: str) -> list:
+    from datasource import outbound
+
+    outbound.configure()
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (AIStock4A news reader)"})
+    with outbound._open(req, 20) as resp:
+        return parse_feed(resp.read())
+
+
 def content_hash(content: str) -> str:
     """去掉【标题】、“财联社X月X日电”等前缀和标点后取前 60 字，用于跨源去重。"""
     body = re.sub(r"^【[^】]*】", "", content)
@@ -87,9 +137,12 @@ def insert(db: sqlite3.Connection, source: str, rows: list) -> int:
 
 
 def fetch_source(source: str) -> list:
+    target = SOURCES[source][0]
+    if isinstance(target, str):
+        return fetch_rss(target)
     import akshare as ak
 
-    for name in SOURCES[source][0]:
+    for name in target:
         fn = getattr(ak, name, None)
         if fn:
             return fn().to_dict("records")
@@ -97,7 +150,8 @@ def fetch_source(source: str) -> list:
 
 
 def collect(root: Path, source: str, fetch=None) -> int:
-    rows = parse_rows(source, (fetch or fetch_source)(source))
+    records = (fetch or fetch_source)(source)
+    rows = parse_rows(source, records) if source in DOMESTIC_SOURCES else records
     db = connect(root)
     try:
         added = insert(db, source, rows)

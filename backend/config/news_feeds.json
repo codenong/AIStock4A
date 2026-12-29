@@ -1,0 +1,13 @@
+{
+  "domestic": ["cls"],
+  "rss_interval_sec": 300,
+  "rss": {
+    "cnbc_top": "https://www.cnbc.com/id/100003114/device/rss/rss.html",
+    "cnbc_world": "https://www.cnbc.com/id/100727362/device/rss/rss.html",
+    "bbc_world": "https://feeds.bbci.co.uk/news/world/rss.xml",
+    "bbc_business": "https://feeds.bbci.co.uk/news/business/rss.xml",
+    "aljazeera": "https://www.aljazeera.com/xml/rss/all.xml",
+    "guardian_world": "https://www.theguardian.com/world/rss",
+    "fed": "https://www.federalreserve.gov/feeds/press_all.xml"
+  }
+}

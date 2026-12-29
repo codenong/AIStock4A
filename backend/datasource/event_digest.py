@@ -23,6 +23,30 @@ TOPICS = {
     "物理与计算突破": ("核聚变", "超导", "量子计算", "世界模型", "人工智能突破"),
     "对华管制与反制": ("出口管制", "实体清单", "反制", "关税"),
 }
+# 海外源的英文关键词(按整词匹配)
+EN_TOPICS = {
+    "美国总统选举与政策": ("trump", "white house"),
+    "议会与立法": ("congress", "senate", "house passes", "bill", "parliament"),
+    "各国政局": ("election", "prime minister resigns", "coup"),
+    "战争与能源航道": ("airstrike", "airstrikes", "strikes", "war", "ceasefire", "missile", "hormuz", "red sea", "sanctions"),
+    "美联储": ("federal reserve", "fed", "fomc", "rate cut", "rate hike"),
+    "美国就业": ("nonfarm", "payrolls", "jobs report"),
+    "生物技术突破": ("crispr", "gene editing"),
+    "药品审批与BD": ("fda", "drug approval", "licensing deal"),
+    "物理与计算突破": ("fusion", "superconductor", "quantum", "world model", "ai breakthrough"),
+    "对华管制与反制": ("export control", "export controls", "tariff", "tariffs", "entity list", "rare earth"),
+}
+EN_SECTORS = {
+    "半导体": ("semiconductor", "chip", "chips", "chipmaker"), "稀土": ("rare earth", "rare earths"),
+    "机器人": ("robot", "robots", "robotics"), "光伏": ("solar",), "电池": ("battery", "batteries"),
+    "有色": ("copper", "lithium", "aluminium", "aluminum"), "煤炭": ("coal",), "通信": ("telecom", "6g"),
+    "软件": ("software",), "医药": ("pharma", "drugmaker"), "银行": ("banks",), "化工": ("crude oil", "opec"),
+}
+EN_MOVE_RE = re.compile(r"\b(stocks?|shares|futures|markets?|index)\b.{0,40}\b(rise|rises|fall|falls|climb|climbs|slip|slips|drop|drops|surge|surges|plunge|plunges|higher|lower|close|closes)\b", re.I)
+
+
+def _has_en(text: str, words: tuple) -> bool:
+    return any(re.search(rf"\b{re.escape(w)}\b", text, re.I) for w in words)
 SECTOR_WORDS = {
     "房地产": ("房地产", "楼市"), "半导体": ("半导体", "芯片", "光刻"), "通信": ("通信", "光模块", "6G"),
     "软件": ("软件", "操作系统"), "机器人": ("机器人",), "军工": ("军工", "航天", "导弹"),
@@ -43,6 +67,7 @@ sectors 只填直接受影响的板块，拿不准就留空。例如核聚变不
 同一件事归到同一个事件；能归到 open_events 就填它的 id。标题按事件内容写(25字内)，不要套固定主题名。
 只依据快讯原文，不补充快讯里没有的事实。sectors 只能从 sector_list 里选，没有就留空。
 status 只能是：已确认、单一来源、传闻。next_date 是原文明确提到的下一个时间节点(YYYY-MM-DD)，没有填空串。
+快讯有中文也有英文；title 和 summary 一律用中文；不同语言、不同来源报道的同一件事归为一个事件。
 只输出 JSON：{"events":[{"event_id":0,"news_ids":[1],"title":"","summary":"80字内","sectors":[],"status":"","next_date":""}]}
 新事件的 event_id 填 0。"""
 BATCH, MAX_PER_RUN = 60, 240
@@ -52,7 +77,7 @@ MOVE_RE = re.compile(r"涨超|跌超|涨停|跌停|拉升|走强|走弱|下挫|�
 def is_market_move(text: str) -> bool:
     """盘面播报(看开头一段)。涨跌由行情数据回答，不送 AI。"""
     head = re.sub(r"^【([^】]*)】.*", r"\1", text, flags=re.S)[:40]
-    return bool(MOVE_RE.search(head))
+    return bool(MOVE_RE.search(head) or EN_MOVE_RE.search(text[:80]))
 
 
 def sector_names(config: Path = CONFIG) -> list:
@@ -66,10 +91,10 @@ def words_of(sector: str) -> tuple:
 def topic_of(text: str, sectors: list) -> str:
     """命中宏观主题返回主题名；只命中板块返回板块名；都没有返回空串(不送 AI)。"""
     for topic, words in TOPICS.items():
-        if any(w in text for w in words):
+        if any(w in text for w in words) or _has_en(text, EN_TOPICS[topic]):
             return topic
     for s in sectors:
-        if any(w in text for w in words_of(s)):
+        if any(w in text for w in words_of(s)) or _has_en(text, EN_SECTORS.get(s, ())):
             return s
     return ""
 
@@ -97,7 +122,7 @@ def digest(root: Path, *, llm=None) -> dict:
             open_events = [dict(e) for e in db.execute(
                 "SELECT id,title FROM events WHERE updated_at>=? ORDER BY updated_at DESC LIMIT 60", (since,))]
             payload = {"sector_list": sectors, "open_events": open_events,
-                       "news": [{"id": r["id"], "time": r["published_at"][5:16], "text": r["content"][:220]} for r, _ in chunk]}
+                       "news": [{"id": r["id"], "time": r["published_at"][5:16], "text": r["content"][:260]} for r, _ in chunk]}
             try:
                 raw = llm.chat_json(PROMPT, json.dumps(payload, ensure_ascii=False), timeout=120)
                 events = json.loads(raw[raw.find("{"): raw.rfind("}") + 1])["events"]
