@@ -39,4 +39,29 @@ assert b["ai_sent"] == 0 and b["ai_reused"] == b["count"] == a["count"] and LLM.
 sec = b["sectors"][0]
 assert sec["related"] == 9 and len(sec["unrelated"]) == 1 and "sh600009" not in [p["code"] for p in sec["picks"]], sec
 assert LLM.rel == 1, LLM.rel  # 第二次走缓存
+# 资讯取不到: 打标记，3 天后重审
+import time
+(root / "topdown" / "sector_ai_cache.json").unlink()
+def down(n, max_results=3):
+    raise RuntimeError("432")
+m = ss.run_sector_screener(root, **dict(kw, news_fn=down))
+assert all(p["ai"]["news_missing"] for p in m["sectors"][0]["picks"]), m
+assert ss.run_sector_screener(root, **kw)["ai_sent"] == 0
+real = time.time
+ss.time.time = lambda: real() + 4 * 86400
+r4 = ss.run_sector_screener(root, **kw)
+assert r4["ai_sent"] == m["ai_sent"] and not r4["sectors"][0]["picks"][0]["ai"]["news_missing"], r4
+ss.time.time = real
+# 两个 key 都返回 432 时也要算资讯缺失
+import os
+from datasource import outbound, stock_risk_news as risk
+os.environ["SEARCH_API_KEY"] = "k1,k2"
+risk.local_news = lambda *x: []
+outbound._BLOCKED.update({k: time.time() + 3600 for k in outbound.split_keys()})
+try:
+    risk.search_stock_risk_news("北方稀土", strict=True)
+    raise AssertionError("应报资讯缺失")
+except risk.NewsUnavailable:
+    pass
+assert risk.search_stock_risk_news("北方稀土") == []
 print("OK", a["count"])

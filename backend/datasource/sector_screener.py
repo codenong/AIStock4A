@@ -17,6 +17,7 @@ from datasource.valuation_engine import fetch_eastmoney_risk_notices, fetch_fina
 
 REJECT = ("淘汰", "伪增长")
 RELEVANCE_TTL_DAYS = 180
+NEWS_MISSING_TTL_DAYS = 3
 RELEVANCE_PROMPT = """你是A股行业分析助手。判断每家公司的主营业务与给定板块的相关度。
 只依据输入里的主营业务和产品信息；信息缺失时按你的了解判断，并在 reason 里写“依据不足”。
 高：该板块业务是公司的核心主业。中：是重要业务之一，或处于该板块紧密的上下游。低：只是少量涉及、蹭概念，或主业属于别的行业。
@@ -158,7 +159,8 @@ def review(root: Path, picks: list, cfg: dict, *, llm=None, notice_fn=None, news
         if old and not notices:  # 公告取不到时沿用上次的，避免反复重审
             notices = old.get("notices", [])
         fp = _fingerprint(it.get("report_date", ""), notices)
-        fresh = old and old["fp"] == fp and time.time() - old["ts"] < cfg["ai_ttl_days"] * 86400
+        ttl = NEWS_MISSING_TTL_DAYS if old and old.get("news_missing") else cfg["ai_ttl_days"]
+        fresh = old and old["fp"] == fp and time.time() - old["ts"] < ttl * 86400
         if not fresh:
             todo.append((it, fp, notices))
     stats = {"reused": len(picks) - len(todo), "sent": 0, "warning": ""}
@@ -167,13 +169,16 @@ def review(root: Path, picks: list, cfg: dict, *, llm=None, notice_fn=None, news
     if todo and not llm.available:
         stats["warning"] = "未配置 LLM_API_KEY，新股票未经AI复核"
     elif todo:
-        ctx = []
+        ctx, missing = [], set()
+        search = news_fn or (lambda name, max_results: search_stock_risk_news(name, max_results, strict=True))
         for it, _, notices in todo:
             try:
-                news = (news_fn or search_stock_risk_news)(it["name"], max_results=3)
-            except Exception:
-                news = []
-            ctx.append({**{k: v for k, v in it.items() if k not in ("ai", "grid_note")},
+                news = search(it["name"], max_results=3)
+            except Exception as exc:
+                news = getattr(exc, "local", [])
+                missing.add(it["code"])
+            ctx.append({**({"news_status": "联网资讯缺失，不能据此认为没有风险"} if it["code"] in missing else {}),
+                        **{k: v for k, v in it.items() if k not in ("ai", "grid_note")},
                         "recent_notices": notices, "news_snippets": [s[:200] for s in news]})
         try:
             stats["sent"] = len(ctx)
@@ -185,7 +190,8 @@ def review(root: Path, picks: list, cfg: dict, *, llm=None, notice_fn=None, news
                 if v:
                     cache[it["code"]] = {"fp": fp, "ts": time.time(), "notices": notices,
                                          "quality_tier": v.quality_tier, "moat_logic": v.moat_logic,
-                                         "profit_purity": v.profit_purity}
+                                         "profit_purity": v.profit_purity,
+                                         "news_missing": it["code"] in missing}
             _write(path, cache)
         except Exception as exc:
             stats["warning"] = f"AI复核失败: {str(exc)[:120]}"
@@ -194,6 +200,7 @@ def review(root: Path, picks: list, cfg: dict, *, llm=None, notice_fn=None, news
         hit = cache.get(it["code"])
         if hit and it["code"] not in changed:
             it["ai"] = {k: hit[k] for k in ("quality_tier", "moat_logic", "profit_purity")}
+            it["ai"]["news_missing"] = hit.get("news_missing", False)
     return stats
 
 
