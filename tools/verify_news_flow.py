@@ -1,0 +1,33 @@
+#!/usr/bin/env python3
+"""快讯入库去重、归并、倒查 (不联网)。"""
+import datetime as dt, json, pathlib, sys, tempfile
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "backend"))
+from datasource import news_store as ns, event_digest as ed
+from jobs import news_flow
+
+root = pathlib.Path(tempfile.mkdtemp())
+now = ns.now_bj(); t = ns.stamp(now); d, hm = t[:10], t[11:]
+cls = [{"标题": "x", "内容": "【稀土】财联社12月29日电，中方考虑收紧稀土出口。", "发布日期": dt.date.fromisoformat(d), "发布时间": hm}]
+sina = [{"时间": t, "内容": "12月29日电，中方考虑收紧稀土出口。"}, {"时间": t, "内容": "天普股份触及涨停。"}]
+assert ns.collect(root, "cls", lambda s: cls) == 1
+assert ns.collect(root, "sina", lambda s: sina) == 1            # 跨源重复只留一条
+class Off: available = False
+r = ed.digest(root, llm=Off())
+assert r["filtered"] == 1 and "未配置" in r["warning"], r
+class LLM:
+    available = True
+    def chat_json(self, s, u, timeout=0):
+        ids = [n["id"] for n in json.loads(u)["news"]]
+        return json.dumps({"events": [{"event_id": 0, "news_ids": ids, "title": "稀土出口或收紧", "summary": "s",
+                                       "sectors": ["稀土", "不存在"], "status": "单一来源", "next_date": ""}]})
+(root / "topdown" / "sector_heat.json").write_text(json.dumps({"asof": d, "sectors": [
+    {"name": "稀土", "state": "放量走强", "days_in": 1}, {"name": "软件", "state": "放量走强", "days_in": 1},
+    {"name": "银行", "state": "未放量", "days_in": 0}]}, ensure_ascii=False), encoding="utf-8")
+r = news_flow.run_digest(root, True, llm=LLM())
+assert r["events"] == 1 and r["unexplained"] == ["软件"], r
+snap = ed.snapshot(root)
+assert snap["events"][0]["sectors"] == ["稀土"] and len(snap["moves"]) == 2
+assert ed.digest(root, llm=LLM())["filtered"] == 0              # 不重复分析
+eight = now.replace(hour=9, minute=0)
+assert news_flow.due_slot(root, eight) == "08:30" and news_flow.due_slot(root, now.replace(hour=1)) == ""
+print("OK")

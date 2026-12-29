@@ -31,7 +31,9 @@ from datasource.valuation_engine import (
 )
 from engines.regime_gate import RegimeGateEngine
 from jobs import hourly_macro_watch, topdown_daily, valuation_daily
+from datasource.event_digest import snapshot
 from datasource.sector_heat import run_sector_heat
+from jobs.news_flow import run_forever
 from datasource.sector_screener import run_sector_screener
 from jobs.download_klines_baostock import download_all_klines, sync_daily_klines_from_tencent
 
@@ -298,6 +300,27 @@ def _hourly_watch_worker() -> None:
             print(f"[WARN] 后台小时级观察巡检异常: {exc}", file=sys.stderr, flush=True)
 
 
+_NEWS_THREAD_STARTED = False
+
+
+def start_news_flow_background() -> bool:
+    """快讯采集与事件归并线程(幂等)。NEWS_FLOW_ENABLED=0 关闭。"""
+    global _NEWS_THREAD_STARTED
+    if os.getenv("NEWS_FLOW_ENABLED", "1").strip().lower() in ("0", "false", "no"):
+        return False
+    with _HOURLY_THREAD_LOCK:
+        if _NEWS_THREAD_STARTED:
+            return False
+        threading.Thread(target=run_forever, args=(_resolve_data_root(),), name="news-flow", daemon=True).start()
+        _NEWS_THREAD_STARTED = True
+        return True
+
+
+@router.get("/news-events")
+def topdown_news_events() -> Dict[str, Any]:
+    return snapshot(_resolve_data_root())
+
+
 def start_hourly_watch_background() -> bool:
     """拉起整点增量巡检后台线程（幂等防重复，兼容 lifespan 与 on_event）。"""
     global _HOURLY_THREAD_STARTED
@@ -492,12 +515,14 @@ def start_daily_screener_background() -> bool:
 def _on_topdown_startup() -> None:
     start_hourly_watch_background()
     start_daily_screener_background()
+    start_news_flow_background()
 
 
 # 若 main.py 使用 FastAPI lifespan，@router.on_event("startup") 不会被执行，因此在模块挂载时兜底启动
 if os.getenv("PYTEST_CURRENT_TEST") is None:
     start_hourly_watch_background()
     start_daily_screener_background()
+    start_news_flow_background()
 
 
 @router.post("/valuation/run")

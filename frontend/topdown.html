@@ -205,6 +205,12 @@
       <div id="pickList" style="overflow-x:auto;"></div>
     </div>
 
+    <div class="panel">
+      <h2><span>📰 事件与异动倒查</span><span id="eventCount" class="badge badge-amber">0</span></h2>
+      <div id="moveList"></div>
+      <div id="eventList" style="overflow-x:auto;"></div>
+    </div>
+
     <div class="panel" style="border-color: rgba(16, 185, 129, 0.5);">
       <h2>
         <span>🎯 双优交集 · 重点观察（好公司 × 性价比 · 可左侧分批网格）<span id="interMeta" style="font-size:12px;color:var(--muted);font-weight:400;margin-left:8px;"></span></span>
@@ -785,8 +791,26 @@
       }
     }
 
+    async function loadNewsEvents() {
+      const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+      try {
+        const d = await (await fetch("/api/topdown/news-events", { cache: "no-store" })).json();
+        const events = d.events || [], byId = Object.fromEntries(events.map(e => [e.id, e.title]));
+        document.getElementById("eventCount").textContent = events.length;
+        document.getElementById("moveList").innerHTML = (d.moves || []).map(m =>
+          `<p>${esc(m.date)} <b>${esc(m.sector)}</b> ${m.explained ? esc(m.event_ids.map(i => byId[i]).filter(Boolean).join("；")) : '<span class="badge badge-amber">无解释异动</span>'}</p>`).join("");
+        document.getElementById("eventList").innerHTML = events.length
+          ? `<table><tr><th>最早发布</th><th>事件</th><th>板块</th><th>状态</th><th>下一节点</th><th>快讯数</th></tr>${events.map(e =>
+              `<tr><td>${esc(e.first_published.slice(5, 16))}</td><td title="${esc(e.summary)}">${esc(e.title)}</td><td>${esc(e.sectors.join("、"))}</td><td>${esc(e.status)}</td><td>${esc(e.next_date)}</td><td>${esc(e.news_count)}</td></tr>`).join("")}</table>`
+          : "暂无事件";
+      } catch (e) {
+        document.getElementById("eventList").textContent = "加载失败: " + e.message;
+      }
+    }
+
     async function loadOverview() {
       loadSectorHeat();
+      loadNewsEvents();
       try {
         const res = await fetch("/api/topdown/overview", { cache: "no-store" });
         if (!res.ok) throw new Error("接口未挂载 (" + res.status + ")，请确认已在 backend/main.py 挂载 topdown_router");

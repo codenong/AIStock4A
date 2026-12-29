@@ -34,6 +34,10 @@ JOB_META: Dict[str, Dict[str, str]] = {
         "label": "热度板块选股",
         "schedule": "每日 19:00 (接行业热度后)",
     },
+    "news_digest": {
+        "label": "快讯事件归并",
+        "schedule": "每日 08:30 / 19:30",
+    },
     "screener_job": {
         "label": "全市场性价比池 (纯定量)",
         "schedule": "每日 19:00",

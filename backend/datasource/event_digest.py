@@ -1,0 +1,158 @@
+"""快讯归并成事件(批量送 AI)，以及按热度板块倒查原因。"""
+from __future__ import annotations
+
+import json
+from datetime import timedelta
+from pathlib import Path
+
+from datasource.global_market_fetcher import OpenAICompatibleLLMClient
+from datasource.news_store import connect, now_bj, stamp
+from datasource.sector_heat import CONFIG
+
+# 沿用原整点巡检的 9 个宏观主题
+TOPICS = {
+    "美国总统选举与政策": ("特朗普", "白宫", "美国总统"),
+    "议会与立法": ("国会", "参议院", "众议院", "法案", "议会"),
+    "各国政局": ("大选", "首相辞", "政变", "内阁"),
+    "战争与能源航道": ("军事打击", "开战", "停火", "空袭", "霍尔木兹", "红海", "制裁"),
+    "美联储": ("美联储", "FOMC", "降息", "加息"),
+    "美国就业": ("非农",),
+    "生物技术突破": ("基因编辑", "CRISPR"),
+    "药品审批与BD": ("FDA", "获批上市", "首付款", "里程碑付款"),
+    "物理与计算突破": ("核聚变", "超导", "量子计算", "世界模型", "人工智能突破"),
+    "对华管制与反制": ("出口管制", "实体清单", "反制", "关税"),
+}
+SECTOR_WORDS = {
+    "房地产": ("房地产", "楼市"), "半导体": ("半导体", "芯片", "光刻"), "通信": ("通信", "光模块", "6G"),
+    "软件": ("软件", "操作系统"), "机器人": ("机器人",), "军工": ("军工", "航天", "导弹"),
+    "光伏": ("光伏", "硅料"), "电池": ("电池", "锂电"), "有色": ("有色", "铜价", "铝价", "锂价"),
+    "稀土": ("稀土", "镨钕"), "煤炭": ("煤炭", "煤价"), "消费": ("消费", "白酒", "啤酒"),
+    "养殖": ("生猪", "猪价", "养殖"), "医药": ("医药", "医保", "集采"), "创新药": ("创新药", "临床试验"),
+    "证券": ("券商", "证监会"), "银行": ("银行", "LPR", "降准"),
+}
+PROMPT = """你是财经事件编辑。把快讯归并成“事件”，只保留对 A 股板块或宏观有实质影响的。
+公司日常公告、个股异动播报、行情点位播报一律忽略。
+同一件事归到同一个事件；能归到 open_events 就填它的 id。标题按事件内容写(25字内)，不要套固定主题名。
+只依据快讯原文，不补充快讯里没有的事实。sectors 只能从 sector_list 里选，没有就留空。
+status 只能是：已确认、单一来源、传闻。next_date 是原文明确提到的下一个时间节点(YYYY-MM-DD)，没有填空串。
+只输出 JSON：{"events":[{"event_id":0,"news_ids":[1],"title":"","summary":"80字内","sectors":[],"status":"","next_date":""}]}
+新事件的 event_id 填 0。"""
+BATCH, MAX_PER_RUN = 60, 240
+
+
+def sector_names(config: Path = CONFIG) -> list:
+    return list(json.loads(Path(config).read_text(encoding="utf-8"))["etfs"].values())
+
+
+def words_of(sector: str) -> tuple:
+    return SECTOR_WORDS.get(sector, (sector,))
+
+
+def topic_of(text: str, sectors: list) -> str:
+    """命中宏观主题返回主题名；只命中板块返回板块名；都没有返回空串(不送 AI)。"""
+    for topic, words in TOPICS.items():
+        if any(w in text for w in words):
+            return topic
+    for s in sectors:
+        if any(w in text for w in words_of(s)):
+            return s
+    return ""
+
+
+def digest(root: Path, *, llm=None) -> dict:
+    db = connect(root)
+    try:
+        sectors = sector_names()
+        rows = db.execute("SELECT id,published_at,content FROM news WHERE analyzed=0 ORDER BY published_at DESC").fetchall()
+        picked, skipped = [], []
+        for r in rows:
+            topic = topic_of(r["content"], sectors)
+            (picked if topic else skipped).append((r, topic))
+        db.executemany("UPDATE news SET analyzed=1 WHERE id=?", [(r["id"],) for r, _ in skipped])
+        db.commit()
+        stats = {"new_news": len(rows), "filtered": len(picked), "events": 0, "left": 0, "warning": ""}
+        picked, stats["left"] = picked[:MAX_PER_RUN][::-1], max(0, len(picked) - MAX_PER_RUN)
+        llm = llm or OpenAICompatibleLLMClient()
+        if picked and not llm.available:
+            stats["warning"] = "未配置 LLM_API_KEY，快讯已入库但未归并"
+            return stats
+        since = stamp(now_bj() - timedelta(days=7))
+        for i in range(0, len(picked), BATCH):
+            chunk = picked[i:i + BATCH]
+            open_events = [dict(e) for e in db.execute(
+                "SELECT id,title FROM events WHERE updated_at>=? ORDER BY updated_at DESC LIMIT 60", (since,))]
+            payload = {"sector_list": sectors, "open_events": open_events,
+                       "news": [{"id": r["id"], "time": r["published_at"][5:16], "text": r["content"][:220]} for r, _ in chunk]}
+            try:
+                raw = llm.chat_json(PROMPT, json.dumps(payload, ensure_ascii=False), timeout=120)
+                events = json.loads(raw[raw.find("{"): raw.rfind("}") + 1])["events"]
+            except Exception as exc:
+                stats["warning"] = f"归并失败: {str(exc)[:120]}"
+                break  # 这批和之后的保持未分析，下次重试
+            by_id = {r["id"]: (r, t) for r, t in chunk}
+            open_ids = {e["id"] for e in open_events}
+            for ev in events:
+                ids = [n for n in ev.get("news_ids", []) if n in by_id]
+                if not ids:
+                    continue
+                first = min(by_id[n][0]["published_at"] for n in ids)
+                values = (str(ev.get("title", ""))[:60], str(ev.get("summary", ""))[:200],
+                          json.dumps([s for s in ev.get("sectors", []) if s in sectors], ensure_ascii=False),
+                          str(ev.get("status", "")), str(ev.get("next_date", ""))[:10], by_id[ids[0]][1], stamp(now_bj()))
+                eid = ev.get("event_id")
+                if eid in open_ids:
+                    db.execute("UPDATE events SET title=?,summary=?,sectors=?,status=?,next_date=?,topic=?,updated_at=? WHERE id=?",
+                               values + (eid,))
+                else:
+                    eid = db.execute("INSERT INTO events(title,summary,sectors,status,next_date,topic,updated_at,first_published)"
+                                     " VALUES(?,?,?,?,?,?,?,?)", values + (first,)).lastrowid
+                    stats["events"] += 1
+                db.executemany("UPDATE news SET event_id=? WHERE id=?", [(eid, n) for n in ids])
+            db.executemany("UPDATE news SET analyzed=1 WHERE id=?", [(n,) for n in by_id])
+            db.commit()
+        return stats
+    finally:
+        db.close()
+
+
+def trace_moves(root: Path) -> list:
+    """热度新进入的板块，找当天前后的相关事件；找不到记为无解释异动，之后 5 天内可回补。"""
+    try:
+        heat = json.loads((Path(root) / "topdown" / "sector_heat.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    db = connect(root)
+    try:
+        day = heat["asof"]
+        day = day if "-" in day else f"{day[:4]}-{day[4:6]}-{day[6:]}"
+        for s in heat["sectors"]:
+            if s["state"] != "未放量" and s["days_in"] <= 1:
+                db.execute("INSERT OR IGNORE INTO moves VALUES(?,?,0,'[]')", (day, s["name"]))
+        since = stamp(now_bj() - timedelta(days=7))[:10]
+        for m in db.execute("SELECT date,sector FROM moves WHERE date>=?", (since,)).fetchall():
+            start = stamp(now_bj().fromisoformat(m["date"]) - timedelta(days=2))
+            ids = [e["id"] for e in db.execute("SELECT id,sectors FROM events WHERE updated_at>=?", (start,))
+                   if m["sector"] in json.loads(e["sectors"])]
+            db.execute("UPDATE moves SET explained=?, event_ids=? WHERE date=? AND sector=?",
+                       (int(bool(ids)), json.dumps(ids), m["date"], m["sector"]))
+        db.commit()
+        return [dict(m) for m in db.execute("SELECT * FROM moves WHERE date>=? ORDER BY date DESC", (since,))]
+    finally:
+        db.close()
+
+
+def snapshot(root: Path, days: int = 5) -> dict:
+    """页面用: 近几天的事件和异动。"""
+    db = connect(root)
+    try:
+        since = stamp(now_bj() - timedelta(days=days))
+        events = []
+        for e in db.execute("SELECT * FROM events WHERE updated_at>=? ORDER BY updated_at DESC LIMIT 100", (since,)):
+            item = dict(e, sectors=json.loads(e["sectors"]))
+            item["news_count"] = db.execute("SELECT COUNT(*) FROM news WHERE event_id=?", (e["id"],)).fetchone()[0]
+            events.append(item)
+        moves = [dict(m, event_ids=json.loads(m["event_ids"])) for m in
+                 db.execute("SELECT * FROM moves WHERE date>=? ORDER BY date DESC", (since[:10],))]
+        return {"events": events, "moves": moves}
+    finally:
+        db.close()
