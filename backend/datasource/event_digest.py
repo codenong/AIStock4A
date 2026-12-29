@@ -60,6 +60,7 @@ PROMPT = """你是财经事件编辑。把快讯归并成“事件”，只保�
 - 盘面描述：板块或个股走强、下挫、拉升、涨停、波动；行情和点位。
 - 单个公司的日常消息：中标、订单、药品批件或受理、客户送样联测、股东增减持、营销榜单、例行研报。
   单个公司的消息只有在足以影响整个行业时才保留。
+同一行动引发的回应、谴责、后续进展归入原事件，不另建。美联储的支付服务、机构审批等行政公告，以及外国地方性民生政策忽略。
 一个事件只讲一件具体的事(一项政策、一次行动、一项突破)；不要把同一行业的多件事打包成“进展密集”“板块动态”之类。
 以下必须保留，即使没有对应板块(sectors 留空)：军事打击与冲突升级、大国政策与立法、央行与财政政策、制裁与出口管制。
 行业里重大的量产、融资或技术突破要单独建事件，不能因为“不打包”而丢掉。
@@ -71,6 +72,7 @@ status 只能是：已确认、单一来源、传闻。next_date 是原文明确
 只输出 JSON：{"events":[{"event_id":0,"news_ids":[1],"title":"","summary":"80字内","sectors":[],"status":"","next_date":""}]}
 新事件的 event_id 填 0。"""
 BATCH, MAX_PER_RUN = 60, 240
+MAX_AGE_HOURS = 48  # RSS 里带历史条目；周末两天的消息仍能覆盖
 MOVE_RE = re.compile(r"涨超|跌超|涨停|跌停|拉升|走强|走弱|下挫|冲高|回落|异动|震荡|领涨|领跌|高开|低开|收涨|收跌")
 
 
@@ -105,7 +107,11 @@ def digest(root: Path, *, llm=None) -> dict:
         sectors = sector_names()
         rows = db.execute("SELECT id,published_at,content FROM news WHERE analyzed=0 ORDER BY published_at DESC").fetchall()
         picked, skipped = [], []
+        cutoff = stamp(now_bj() - timedelta(hours=MAX_AGE_HOURS))
         for r in rows:
+            if r["published_at"] < cutoff:
+                skipped.append((r, ""))
+                continue
             topic = "" if is_market_move(r["content"]) else topic_of(r["content"], sectors)
             (picked if topic else skipped).append((r, topic))
         db.executemany("UPDATE news SET analyzed=1 WHERE id=?", [(r["id"],) for r, _ in skipped])

@@ -34,4 +34,6 @@ for bad in ("稀土永磁板块午后拉升，多股涨停。", "【房地产板
     assert ed.is_market_move(bad), bad
 for good in ("广东2027年度中长期电价涨近25%。", "六部门延续贷款贴息政策。", "能源局印发电力并网规范。"):
     assert not ed.is_market_move(good), good
+ns.collect(root, "sina", lambda s: [{"时间": "2020-01-01 00:00:00", "内容": "国会通过旧法案。"}])
+assert ed.digest(root, llm=LLM())["filtered"] == 0               # 超过 48 小时不送 AI
 print("OK")
