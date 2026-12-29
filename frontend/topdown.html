@@ -195,6 +195,16 @@
       <div id="jobRunsList"></div>
     </div>
 
+    <div class="panel">
+      <h2>
+        <span>🔥 资金热度与板块选股<span id="heatMeta" style="font-size:12px;color:var(--muted);font-weight:400;margin-left:8px;"></span></span>
+        <span id="heatCount" class="badge badge-amber">0</span>
+      </h2>
+      <p style="font-size:12px;color:var(--muted);">热度是成交活跃度，不是资金净流入，也不预测涨跌。</p>
+      <div id="heatList" style="overflow-x:auto;"></div>
+      <div id="pickList" style="overflow-x:auto;"></div>
+    </div>
+
     <div class="panel" style="border-color: rgba(16, 185, 129, 0.5);">
       <h2>
         <span>🎯 双优交集 · 重点观察（好公司 × 性价比 · 可左侧分批网格）<span id="interMeta" style="font-size:12px;color:var(--muted);font-weight:400;margin-left:8px;"></span></span>
@@ -745,7 +755,38 @@
       }
     }
 
+    async function loadSectorHeat() {
+      const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+      const get = async url => (await fetch(url, { cache: "no-store" })).json();
+      try {
+        const [heat, picks] = await Promise.all([get("/api/topdown/sector-heat"), get("/api/topdown/sector-picks")]);
+        const all = heat.sectors || [];
+        const hot = all.filter(s => s.state !== "未放量");
+        const pct = s => s.persist && s.persist.p10 != null ? Math.round(s.persist.p10 * 100) + "%" : "-";
+        const row = s => `<tr><td>${esc(s.name)}</td><td>${esc(s.state)}</td><td>${esc(s.heat)}</td><td>${esc(s.days_in)}</td><td>${esc(s.excess_5d)}%</td><td>${pct(s)}</td></tr>`;
+        const table = rows => `<table><tr><th>板块</th><th>状态</th><th>热度</th><th>已持续(天)</th><th>5日超额</th><th>10日热度延续</th></tr>${rows.map(row).join("")}</table>`;
+        const rest = all.filter(s => s.state === "未放量");
+        document.getElementById("heatCount").textContent = hot.length;
+        document.getElementById("heatMeta").textContent = heat.asof ? `数据日 ${heat.asof} · 进入阈值 ${heat.enter} · 退出 ${heat.exit}` : "尚未运行";
+        document.getElementById("heatList").innerHTML = table(hot) + (rest.length ? `<details><summary>未放量 ${rest.length} 个</summary>${table(rest)}</details>` : "");
+        const stale = picks.asof && heat.asof && picks.asof !== heat.asof ? `<p class="badge badge-amber">选股结果是 ${esc(picks.asof)} 的，早于热度数据</p>` : "";
+        const stock = p => {
+          const ai = p.ai || {};
+          return `<tr><td>${esc(p.code)}</td><td>${esc(p.name)}</td><td>${esc(p.total_score)}</td><td>${esc(p.quality_score)}</td><td>${esc(p.value_score)}</td><td>${esc(p.pe_ttm)}</td><td>${esc(p.relevance)}</td>`
+            + `<td title="${esc(ai.moat_logic)}">${esc(ai.quality_tier || "未复核")}${ai.news_missing ? ' <span class="badge badge-amber">资讯缺失</span>' : ""}</td></tr>`;
+        };
+        document.getElementById("pickList").innerHTML = stale + (picks.warning ? `<p class="badge badge-amber">${esc(picks.warning)}</p>` : "")
+          + (picks.sectors || []).map(s => `<h3>${esc(s.name)} · 入选 ${s.picks.length}</h3>`
+            + `<table><tr><th>代码</th><th>名称</th><th>综合</th><th>质量</th><th>性价比</th><th>PE</th><th>相关度</th><th>AI复核</th></tr>${s.picks.map(stock).join("")}</table>`
+            + ((s.rejected || []).length ? `<details><summary>AI淘汰 ${s.rejected.length}</summary>${s.rejected.map(esc).join("<br>")}</details>` : "")
+            + ((s.unrelated || []).length ? `<details><summary>相关度低 ${s.unrelated.length}</summary>${s.unrelated.map(esc).join("<br>")}</details>` : "")).join("");
+      } catch (e) {
+        document.getElementById("heatMeta").textContent = "加载失败: " + e.message;
+      }
+    }
+
     async function loadOverview() {
+      loadSectorHeat();
       try {
         const res = await fetch("/api/topdown/overview", { cache: "no-store" });
         if (!res.ok) throw new Error("接口未挂载 (" + res.status + ")，请确认已在 backend/main.py 挂载 topdown_router");

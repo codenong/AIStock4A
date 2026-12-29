@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from datetime import date
 from pathlib import Path
@@ -15,6 +16,22 @@ CN_DOMAINS = [
     "finance.sina.com.cn", "stock.qq.com", "news.qq.com", "stcn.com", "cs.com.cn",
     "cnstock.com", "cls.cn", "cninfo.com.cn", "sse.com.cn", "szse.cn",
 ]
+
+RISK_WORDS = ("立案", "处罚", "问询函", "关注函", "监管函", "警示函", "预亏", "预减", "首亏", "业绩下滑",
+              "减持", "解禁", "退市", "违规", "诉讼", "仲裁", "冻结", "终止", "减值", "召回", "事故")
+NOISE_WORDS = ("ETF", "基金")  # “基金减持”是持仓变动，不是公司风险
+
+
+def is_risk_item(text: str, plain: str) -> bool:
+    """同一句话里既提到该股票又有风险词才算。"""
+    head = normalize(re.split(r"[。:：]", text.split("] ", 1)[-1], maxsplit=1)[0])
+    if any(normalize(w) in head for w in NOISE_WORDS):  # 标题是基金持仓类新闻
+        return False
+    for sentence in re.split(r"[。！？!?\n]", text):
+        s = normalize(sentence)
+        if plain in s and any(w in sentence for w in RISK_WORDS) and not any(normalize(w) in s for w in NOISE_WORDS):
+            return True
+    return False
 
 
 def _root() -> Path:
@@ -47,7 +64,7 @@ def search_stock_risk_news(name: str, max_results: int = 3, *, strict: bool = Fa
     plain = normalize(name)  # 如“万 科Ａ”→“万科a”、“*ST左江”→“st左江”
     if not plain:
         return []
-    out = local_news(_root(), date.today().isoformat(), [plain])[:max_results]
+    out = [x for x in local_news(_root(), date.today().isoformat(), [plain]) if is_risk_item(x, plain)][:max_results]
     if len(out) >= max_results:
         return out
     try:
@@ -57,8 +74,11 @@ def search_stock_risk_news(name: str, max_results: int = 3, *, strict: bool = Fa
         if strict:
             raise NewsUnavailable(str(exc), out) from exc
         return out
+    seen = set()
     for r in results:
         title, content = str(r.get("title") or ""), str(r.get("content") or "")
-        if plain in normalize(title + content):
+        key = normalize(title)
+        if key not in seen and is_risk_item(title + "。" + content, plain):
+            seen.add(key)
             out.append(f"[{r.get('url', '')}] {title}: {content[:200]}")
     return out[:max_results]
