@@ -82,8 +82,13 @@ def _write(path: Path, data) -> None:
 
 
 def _fetch_csindex(index: str):
-    """返回 (指数名称, [代码])。中证官网没有的指数(如国证 980xxx)会抛错。"""
+    """返回 (指数名称, [代码])。980 开头的是国证指数，走国证接口(不返回指数名称)。"""
     import akshare as ak
+
+    if index.startswith("980"):
+        df = ak.index_detail_cni(symbol=index)
+        df = df[df["日期"] == df["日期"].max()]
+        return f"国证{index}", [str(x).zfill(6) for x in df["样本代码"]]
 
     df = ak.index_stock_cons_csindex(symbol=index)
     return str(df["指数名称"].iloc[0]), [str(x).zfill(6) for x in df["成分券代码"]]
@@ -102,7 +107,7 @@ def members(root: Path, sector: str, cfg: dict, cons_fn=None) -> list:
         except Exception:
             if not cached:
                 raise
-    if keyword not in cached["name"]:
+    if not index.startswith("980") and keyword not in cached["name"]:
         raise ValueError(f"指数 {index} 返回名称为“{cached['name']}”，与板块“{sector}”不符")
     return [c for c in (normalize_ashare_code(x) for x in cached["codes"]) if c]
 
