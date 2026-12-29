@@ -442,7 +442,33 @@ def sync_daily_klines_from_tencent(
         except Exception as exc:
             print(f"[WARN] 新股/缺缓存 Baostock 补全异常: {exc}", file=sys.stderr, flush=True)
 
+    if backfill_missing:
+        stats.update(repair_provisional(root))
+
     return stats
+
+
+def find_unrepaired(root: Path) -> List[str]:
+    """有“临时行且昨收为空”的股票：中间缺日或停牌复牌，除权可能漏掉。"""
+    codes = []
+    for path in sorted((root / "topdown" / "kline_cache").glob("*.json")):
+        bars = (_read_cached_kline(path) or {}).get("bars") or []
+        if any(adjust.is_provisional(b) and not b[9] for b in bars):
+            codes.append(path.stem)
+    return codes
+
+
+def repair_provisional(root: Path) -> Dict[str, int]:
+    """只对需要的股票用 Baostock 增量补数；当天还没数据的下次再补。"""
+    codes = find_unrepaired(root)
+    if not codes:
+        return {"need_repair": 0, "unrepaired": 0}
+    print(f"[kline] {len(codes)} 只临时行缺昨收，用 Baostock 补数", flush=True)
+    try:
+        download_all_klines(data_root=root, codes_filter=codes, min_age_hours=0, verbose=False)
+    except Exception as exc:
+        print(f"[WARN] 临时行补数异常: {exc}", file=sys.stderr, flush=True)
+    return {"need_repair": len(codes), "unrepaired": len(find_unrepaired(root))}
 
 
 def main() -> int:

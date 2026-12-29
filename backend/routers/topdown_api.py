@@ -390,20 +390,6 @@ def _is_ashare_trading_day(dt: datetime, data_root: Path) -> tuple[bool, str]:
     return True, f"工作日放行({date_str}, 日历暂不可用)"
 
 
-def _run_weekly_kline_sync(root: Path) -> None:
-    """周六用 Baostock 确认数据覆盖腾讯临时行，补齐漏掉的除权。"""
-    try:
-        run_with_job_log(
-            root,
-            "weekly_kline_sync",
-            lambda: download_all_klines(data_root=root, verbose=False),
-            trigger="schedule",
-            summary_fn=lambda r: " · ".join(f"{k} {v}" for k, v in (r or {}).items()),
-        )
-    except Exception as exc:
-        print(f"[WARN] 每周全量K线同步异常: {exc}", file=sys.stderr, flush=True)
-
-
 def _daily_screener_worker() -> None:
     target_hhmm = os.getenv("DAILY_SCREENER_TIME", "19:00").strip() or "19:00"
     while True:
@@ -418,8 +404,6 @@ def _daily_screener_worker() -> None:
         root = _resolve_data_root()
         now_dt = datetime.now()
         is_td, td_reason = _is_ashare_trading_day(now_dt, root)
-        if now_dt.weekday() == 5 and os.getenv("WEEKLY_KLINE_SYNC", "1").strip() != "0":
-            _run_weekly_kline_sync(root)
         if not is_td:
             print(
                 f"[daily-screener] {now_dt.strftime('%Y-%m-%d %H:%M:%S')} 非交易日跳过定时扫盘: {td_reason}",
@@ -437,7 +421,7 @@ def _daily_screener_worker() -> None:
                     "daily_kline_sync",
                     lambda: sync_daily_klines_from_tencent(data_root=root, force_refresh_snapshot=True),
                     trigger="schedule",
-                    summary_fn=lambda s: f"总 {s.get('total',0)} · 追加 {s.get('appended',0)} · 跳过 {s.get('skipped',0)} · 补缺 {s.get('backfilled',0)} · 黑名单 {s.get('blacklisted',0)}",
+                    summary_fn=lambda s: f"总 {s.get('total',0)} · 追加 {s.get('appended',0)} · 跳过 {s.get('skipped',0)} · 补缺 {s.get('backfilled',0)} · 补数 {s.get('need_repair',0)}(剩 {s.get('unrepaired',0)}) · 黑名单 {s.get('blacklisted',0)}",
                 )
                 print(f"[daily-screener] K线增量同步完成: {k_stats}", file=sys.stderr, flush=True)
             except Exception as exc:
