@@ -26,7 +26,7 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from datasource import adjust
 from datasource.trade_calendar import prev_trade_date
@@ -451,7 +451,10 @@ def sync_daily_klines_from_tencent(
 def find_unrepaired(root: Path) -> List[str]:
     """有“临时行且昨收为空”的股票：中间缺日或停牌复牌，除权可能漏掉。"""
     codes = []
+    blacklist = _load_blacklist(root / "topdown" / "kline_blacklist.json")
     for path in sorted((root / "topdown" / "kline_cache").glob("*.json")):
+        if path.stem in blacklist:
+            continue
         bars = (_read_cached_kline(path) or {}).get("bars") or []
         if any(adjust.is_provisional(b) and not b[9] for b in bars):
             codes.append(path.stem)
@@ -468,7 +471,52 @@ def repair_provisional(root: Path) -> Dict[str, int]:
         download_all_klines(data_root=root, codes_filter=codes, min_age_hours=0, verbose=False)
     except Exception as exc:
         print(f"[WARN] 临时行补数异常: {exc}", file=sys.stderr, flush=True)
-    return {"need_repair": len(codes), "unrepaired": len(find_unrepaired(root))}
+    left = find_unrepaired(root)
+    reasons = diagnose_unrepaired(root, left) if left else {}
+    return {"need_repair": len(codes), "unrepaired": len(find_unrepaired(root)), "reasons": reasons}
+
+
+def _query_status(code: str) -> Tuple[Optional[str], Optional[str]]:
+    """返回 (退市日期或 None, 最近一个交易日状态 "1"交易/"0"停牌/None 查不到)。"""
+    import baostock as bs  # type: ignore
+
+    bs.login()
+    rs = bs.query_stock_basic(code=_to_bs_code(code))
+    out_date = None
+    while rs.error_code == "0" and rs.next():
+        row = dict(zip(rs.fields, rs.get_row_data()))
+        if row.get("status") == "0":
+            out_date = row.get("outDate") or "未知"
+    start = (datetime.now() - timedelta(days=15)).strftime("%Y-%m-%d")
+    rs = bs.query_history_k_data_plus(_to_bs_code(code), "date,tradestatus", start_date=start,
+                                      frequency="d", adjustflag="3")
+    status = None
+    while rs.error_code == "0" and rs.next():
+        status = rs.get_row_data()[1]
+    return out_date, status
+
+
+def diagnose_unrepaired(root: Path, codes: List[str], limit: int = 30) -> Dict[str, List[str]]:
+    """补不上的股票分为退市、停牌、数据缺失。退市的进黑名单，不再反复补。"""
+    path = root / "topdown" / "kline_blacklist.json"
+    blacklist = _load_blacklist(path)
+    reasons: Dict[str, List[str]] = {}
+    for code in codes[:limit]:
+        try:
+            out_date, status = _query_status(code)
+        except Exception as exc:
+            print(f"[WARN] {code} 状态查询失败: {exc}", file=sys.stderr, flush=True)
+            continue
+        kind = "退市" if out_date else ("停牌" if status == "0" else "数据缺失")
+        reasons.setdefault(kind, []).append(code)
+        if out_date:
+            blacklist[code] = {"name": "", "reason": f"delisted_{out_date}",
+                               "added_date": datetime.now().strftime("%Y-%m-%d")}
+    if "退市" in reasons:
+        _save_blacklist(path, blacklist)
+    for kind, items in reasons.items():
+        print(f"[kline] 未补上-{kind}: {'、'.join(items)}", flush=True)
+    return reasons
 
 
 def main() -> int:

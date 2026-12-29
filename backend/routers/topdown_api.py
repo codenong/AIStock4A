@@ -421,7 +421,7 @@ def _daily_screener_worker() -> None:
                     "daily_kline_sync",
                     lambda: sync_daily_klines_from_tencent(data_root=root, force_refresh_snapshot=True),
                     trigger="schedule",
-                    summary_fn=lambda s: f"总 {s.get('total',0)} · 追加 {s.get('appended',0)} · 跳过 {s.get('skipped',0)} · 补缺 {s.get('backfilled',0)} · 补数 {s.get('need_repair',0)}(剩 {s.get('unrepaired',0)}) · 黑名单 {s.get('blacklisted',0)}",
+                    summary_fn=lambda s: f"总 {s.get('total',0)} · 追加 {s.get('appended',0)} · 跳过 {s.get('skipped',0)} · 补缺 {s.get('backfilled',0)} · 补数 {s.get('need_repair',0)}(剩 {s.get('unrepaired',0)}{''.join(f', {k}{len(v)}' for k, v in (s.get('reasons') or {}).items())}) · 黑名单 {s.get('blacklisted',0)}",
                 )
                 print(f"[daily-screener] K线增量同步完成: {k_stats}", file=sys.stderr, flush=True)
             except Exception as exc:

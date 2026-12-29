@@ -18,7 +18,16 @@ def fake(**kw):
     asked.append((kw["codes_filter"], kw["min_age_hours"]))
     write("sh600001", ok)
 dl.download_all_klines = fake
-assert dl.repair_provisional(root) == {"need_repair": 1, "unrepaired": 0}
+assert dl.repair_provisional(root) == {"need_repair": 1, "unrepaired": 0, "reasons": {}}
 assert asked == [(["sh600001"], 0)], asked
 assert dl.repair_provisional(root)["need_repair"] == 0 and len(asked) == 1
+# 补不上: 分类，退市的进黑名单后不再补
+gap = ["2026-12-28", 1, 1, 1, 1, 1, 1, 1, 1, None, None, 1]
+for c in ("sh600003", "sh600004", "sh600005"):
+    write(c, ok, gap)
+dl.download_all_klines = lambda **kw: None
+dl._query_status = lambda c: {"sh600003": ("2026-12-20", None), "sh600004": (None, "0"), "sh600005": (None, "1")}[c]
+r = dl.repair_provisional(root)
+assert r["reasons"] == {"退市": ["sh600003"], "停牌": ["sh600004"], "数据缺失": ["sh600005"]}, r
+assert r["unrepaired"] == 2 and dl.find_unrepaired(root) == ["sh600004", "sh600005"]
 print("OK")
