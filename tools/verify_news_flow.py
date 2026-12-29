@@ -30,4 +30,8 @@ assert snap["events"][0]["sectors"] == ["稀土"] and len(snap["moves"]) == 2
 assert ed.digest(root, llm=LLM())["filtered"] == 0              # 不重复分析
 eight = now.replace(hour=9, minute=0)
 assert news_flow.due_slot(root, eight) == "08:30" and news_flow.due_slot(root, now.replace(hour=1)) == ""
+for bad in ("稀土永磁板块午后拉升，多股涨停。", "【房地产板块震荡下挫】财联社电，多股跌停。", "东山精密盘中涨超10%。"):
+    assert ed.is_market_move(bad), bad
+for good in ("广东2027年度中长期电价涨近25%。", "六部门延续贷款贴息政策。", "能源局印发电力并网规范。"):
+    assert not ed.is_market_move(good), good
 print("OK")

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import timedelta
 from pathlib import Path
 
@@ -31,13 +32,25 @@ SECTOR_WORDS = {
     "证券": ("券商", "证监会"), "银行": ("银行", "LPR", "降准"),
 }
 PROMPT = """你是财经事件编辑。把快讯归并成“事件”，只保留对 A 股板块或宏观有实质影响的。
-公司日常公告、个股异动播报、行情点位播报一律忽略。
+以下一律忽略，不要建事件：
+- 盘面描述：板块或个股走强、下挫、拉升、涨停、波动；行情和点位。
+- 单个公司的日常消息：中标、订单、药品批件或受理、客户送样联测、股东增减持、营销榜单、例行研报。
+  单个公司的消息只有在足以影响整个行业时才保留。
+一个事件只讲一件具体的事(一项政策、一次行动、一项突破)；不要把同一行业的多件事打包成“进展密集”“板块动态”之类。
+sectors 只填直接受影响的板块，拿不准就留空。例如核聚变不算军工，他国之间的军事行动不自动算军工。
 同一件事归到同一个事件；能归到 open_events 就填它的 id。标题按事件内容写(25字内)，不要套固定主题名。
 只依据快讯原文，不补充快讯里没有的事实。sectors 只能从 sector_list 里选，没有就留空。
 status 只能是：已确认、单一来源、传闻。next_date 是原文明确提到的下一个时间节点(YYYY-MM-DD)，没有填空串。
 只输出 JSON：{"events":[{"event_id":0,"news_ids":[1],"title":"","summary":"80字内","sectors":[],"status":"","next_date":""}]}
 新事件的 event_id 填 0。"""
 BATCH, MAX_PER_RUN = 60, 240
+MOVE_RE = re.compile(r"涨超|跌超|涨停|跌停|拉升|走强|走弱|下挫|冲高|回落|异动|震荡|领涨|领跌|高开|低开|收涨|收跌")
+
+
+def is_market_move(text: str) -> bool:
+    """盘面播报(看开头一段)。涨跌由行情数据回答，不送 AI。"""
+    head = re.sub(r"^【([^】]*)】.*", r"\1", text, flags=re.S)[:40]
+    return bool(MOVE_RE.search(head))
 
 
 def sector_names(config: Path = CONFIG) -> list:
@@ -66,7 +79,7 @@ def digest(root: Path, *, llm=None) -> dict:
         rows = db.execute("SELECT id,published_at,content FROM news WHERE analyzed=0 ORDER BY published_at DESC").fetchall()
         picked, skipped = [], []
         for r in rows:
-            topic = topic_of(r["content"], sectors)
+            topic = "" if is_market_move(r["content"]) else topic_of(r["content"], sectors)
             (picked if topic else skipped).append((r, topic))
         db.executemany("UPDATE news SET analyzed=1 WHERE id=?", [(r["id"],) for r, _ in skipped])
         db.commit()
