@@ -104,6 +104,12 @@ def topic_of(text: str, sectors: list) -> str:
     return ""
 
 
+def is_content_rejected(exc: Exception) -> bool:
+    """只认内容审核类的 400；参数错误等其他 400 不能跳过快讯。"""
+    body = str(getattr(exc, "body", ""))
+    return getattr(exc, "status", None) == 400 and any(k in body for k in ("1301", "敏感", "contentFilter"))
+
+
 def digest(root: Path, *, llm=None) -> dict:
     db = connect(root)
     try:
@@ -127,13 +133,16 @@ def digest(root: Path, *, llm=None) -> dict:
             return stats
         since = stamp(now_bj() - timedelta(days=7))
         failed_in_row = 0
-        for i in range(0, len(picked), BATCH):
-            chunk = picked[i:i + BATCH]
+        queue = [picked[i:i + BATCH] for i in range(0, len(picked), BATCH)]
+        batch_no = 0
+        while queue:
+            chunk = queue.pop(0)
+            batch_no += 1
             open_events = [dict(e) for e in db.execute(
                 "SELECT id,title FROM events WHERE updated_at>=? ORDER BY updated_at DESC LIMIT 60", (since,))]
             payload = {"sector_list": sectors, "open_events": open_events,
                        "news": [{"id": r["id"], "time": r["published_at"][5:16], "text": r["content"][:260]} for r, _ in chunk]}
-            events = None
+            events, rejected = None, False
             for attempt in range(1, RETRIES + 1):
                 try:
                     raw = llm.chat_json(PROMPT, json.dumps(payload, ensure_ascii=False), timeout=180)
@@ -141,15 +150,27 @@ def digest(root: Path, *, llm=None) -> dict:
                     break
                 except Exception as exc:
                     error = f"{type(exc).__name__}: {str(exc)[:300]}"
-                    print(f"[WARN] 归并第 {i // BATCH + 1} 批第 {attempt} 次失败: {error}", file=sys.stderr, flush=True)
+                    print(f"[WARN] 归并第 {batch_no} 批第 {attempt} 次失败: {error}", file=sys.stderr, flush=True)
+                    rejected = is_content_rejected(exc)
+                    if rejected:  # 重试没有意义
+                        break
                     if attempt < RETRIES:
                         time.sleep(RETRY_WAIT_SEC * attempt)
+            if events is None and rejected:  # 内容审核拒收: 对半拆开，只跳过出问题的那条
+                if len(chunk) > 1:
+                    queue[:0] = [chunk[:len(chunk) // 2], chunk[len(chunk) // 2:]]
+                else:
+                    r = chunk[0][0]
+                    print(f"[WARN] 内容审核拒收，跳过: {r['content'][:60]}", file=sys.stderr, flush=True)
+                    db.execute("UPDATE news SET analyzed=1 WHERE id=?", (r["id"],))
+                    db.commit()
+                continue
             if events is None:  # 这批保持未分析，下次再试
                 stats["left"] += len(chunk)
                 stats["warning"] = f"归并失败: {error[:120]}"
                 failed_in_row += 1
                 if failed_in_row >= 2:  # 服务端持续异常，不再消耗
-                    stats["left"] += max(0, len(picked) - i - len(chunk))
+                    stats["left"] += sum(len(c) for c in queue)
                     break
                 continue
             failed_in_row = 0

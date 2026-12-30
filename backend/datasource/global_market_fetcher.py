@@ -519,6 +519,26 @@ class MultiSourceQuoteProvider:
 YahooChartQuoteProvider = MultiSourceQuoteProvider
 
 
+class LLMError(RuntimeError):
+    """AI 接口报错，保留 HTTP 状态码和返回原文。"""
+
+    def __init__(self, status: Optional[int], body: str):
+        super().__init__(f"HTTP {status}: {body[:300]}")
+        self.status, self.body = status, body
+
+
+def _error_detail(exc: Exception):
+    """从 urllib / httpx / requests 异常里取状态码和返回原文。"""
+    resp = getattr(exc, "response", None)
+    if resp is not None:
+        return getattr(resp, "status_code", None), str(getattr(resp, "text", ""))
+    status = getattr(exc, "code", None)
+    try:
+        return status, exc.read().decode("utf-8", "replace")  # type: ignore[attr-defined]
+    except Exception:
+        return status, str(exc)
+
+
 def reasoning_effort(model: str) -> str:
     """推理深度。LLM_REASONING_EFFORT 优先(设 none 则不传)；GLM-5.3/5.4 不能关思考且默认 max，这里默认 low。"""
     value = os.getenv("LLM_REASONING_EFFORT", "").strip().lower()
@@ -589,10 +609,22 @@ class OpenAICompatibleLLMClient:
             return json.loads(resp.read().decode("utf-8"))
 
     def chat_json(self, system_prompt: str, user_prompt: str, timeout: int = 45) -> str:
+        """主模型限流、超时或服务端错误时，改用 LLM_FALLBACK_MODEL 再试一次。"""
+        fallback = os.getenv("LLM_FALLBACK_MODEL", "").strip()
+        try:
+            return self._chat_once(self.model, system_prompt, user_prompt, timeout)
+        except Exception as exc:
+            status = getattr(exc, "status", None)
+            if not fallback or fallback == self.model or (status is not None and status < 500 and status != 429):
+                raise
+            print(f"[WARN] {self.model} 调用失败({str(exc)[:120]})，改用 {fallback}", file=sys.stderr, flush=True)
+            return self._chat_once(fallback, system_prompt, user_prompt, timeout)
+
+    def _chat_once(self, model: str, system_prompt: str, user_prompt: str, timeout: int) -> str:
         self._validate_ascii_config()
         url = f"{self.base_url}/chat/completions"
         payload = {
-            "model": self.model,
+            "model": model,
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
@@ -600,14 +632,22 @@ class OpenAICompatibleLLMClient:
             "temperature": 0.2,
             "response_format": {"type": "json_object"},
         }
-        effort = reasoning_effort(self.model)
+        effort = reasoning_effort(model)
         if effort:
             payload["reasoning_effort"] = effort
+        elif model.lower().startswith("glm-4.7") and not os.getenv("LLM_REASONING_EFFORT", "").strip():
+            payload["thinking"] = {"type": "disabled"}
         headers = {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {self.api_key}",
         }
-        data = self._post_json(url, payload, headers, timeout=timeout)
+        try:
+            data = self._post_json(url, payload, headers, timeout=timeout)
+        except Exception as exc:
+            status, body = _error_detail(exc)
+            if status is None:
+                raise
+            raise LLMError(status, body) from exc
         try:
             content = data["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError):
@@ -615,7 +655,7 @@ class OpenAICompatibleLLMClient:
         self.session_logs.append(
             {
                 "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "model": self.model,
+                "model": model,
                 "system_prompt": system_prompt,
                 "user_prompt": user_prompt,
                 "output": content,

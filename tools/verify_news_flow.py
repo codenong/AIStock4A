@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """快讯入库去重、归并、倒查 (不联网)。"""
-import datetime as dt, json, pathlib, sys, tempfile
+import datetime as dt, json, os, pathlib, sys, tempfile
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "backend"))
 from datasource import news_store as ns, event_digest as ed
 from jobs import news_flow
@@ -49,4 +49,32 @@ class Flaky(LLM):
 r = ed.digest(root, llm=Flaky())
 assert r["events"] == 1 and r["left"] == 2 and "500" in r["warning"], r
 assert ed.digest(root, llm=LLM())["filtered"] == 2
+# 内容审核 400: 拆批后只跳过那一条；其他 400 不丢快讯
+from datasource.global_market_fetcher import LLMError, OpenAICompatibleLLMClient as C
+ed.BATCH = 8
+def feed(tag):
+    ns.collect(root, "sina", lambda s: [{"时间": ns.stamp(ns.now_bj()), "内容": f"国会通过{tag}法案{i}号{'坏词' if i == 2 else ''}。"} for i in range(4)])
+class Filt(LLM):
+    def chat_json(self, s, u, timeout=0):
+        if "坏词" in u:
+            raise LLMError(400, '{"error":{"code":"1301","message":"敏感内容"}}')
+        return super().chat_json(s, u)
+feed("甲")
+r = ed.digest(root, llm=Filt())
+assert r["left"] == 0 and not r["warning"] and ed.digest(root, llm=LLM())["filtered"] == 0, r
+class Bad(LLM):
+    def chat_json(self, s, u, timeout=0):
+        raise LLMError(400, "invalid parameter")
+feed("乙")
+assert ed.digest(root, llm=Bad())["left"] == 4 and ed.digest(root, llm=LLM())["filtered"] == 4
+# 备用模型
+os.environ.update(LLM_API_KEY="k", LLM_MODEL="glm-5.3-flash", LLM_FALLBACK_MODEL="glm-4.7-flash")
+sent = []
+def post(self, url, payload, headers, timeout=0):
+    sent.append(payload)
+    if payload["model"] == "glm-5.3-flash":
+        raise TimeoutError()
+    return {"choices": [{"message": {"content": "{}"}}]}
+C._post_json = post
+assert C().chat_json("s", "u") == "{}" and sent[0]["reasoning_effort"] == "low" and sent[1]["thinking"] == {"type": "disabled"}
 print("OK")
