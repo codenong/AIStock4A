@@ -11,11 +11,13 @@ Stage 11/12/13: 全自动源头拉取与 AI 推演客户端（多源自动降级
 from __future__ import annotations
 
 import csv
+import email.utils
 import gzip
 import http.client
 import io
 import json
 import os
+import random
 import re
 import socket
 import struct
@@ -520,11 +522,50 @@ YahooChartQuoteProvider = MultiSourceQuoteProvider
 
 
 class LLMError(RuntimeError):
-    """AI 接口报错，保留 HTTP 状态码和返回原文。"""
+    """AI 接口报错，保留 HTTP 状态码、返回原文和 Retry-After（秒）。"""
 
-    def __init__(self, status: Optional[int], body: str):
+    def __init__(self, status: Optional[int], body: str, retry_after: Optional[float] = None):
         super().__init__(f"HTTP {status}: {body[:300]}")
-        self.status, self.body = status, body
+        self.status, self.body, self.retry_after = status, body, retry_after
+
+
+_LLM_RETRY_DELAYS: Tuple[float, ...] = (5.0, 15.0, 30.0)
+_LLM_MAX_RETRY_AFTER_SEC: float = 120.0
+
+
+def _parse_retry_after(exc: Exception) -> Optional[float]:
+    """从 urllib / httpx / requests 异常响应头提取 Retry-After（秒）。"""
+    resp = getattr(exc, "response", None)
+    headers = getattr(resp, "headers", None) if resp is not None else getattr(exc, "headers", None)
+    if not headers:
+        return None
+    raw = None
+    try:
+        for k, v in headers.items():
+            if str(k).lower() == "retry-after":
+                raw = str(v).strip()
+                break
+    except Exception:
+        return None
+    if not raw:
+        return None
+    try:
+        sec = float(raw)
+        return max(0.0, min(_LLM_MAX_RETRY_AFTER_SEC, sec))
+    except ValueError:
+        pass
+    try:
+        dt = email.utils.parsedate_to_datetime(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        sec = (dt - datetime.now(timezone.utc)).total_seconds()
+        return max(0.0, min(_LLM_MAX_RETRY_AFTER_SEC, sec))
+    except Exception:
+        return None
+
+
+def _is_retryable_status(status: Optional[int]) -> bool:
+    return status == 429 or (status is not None and 500 <= status < 600)
 
 
 def _error_detail(exc: Exception):
@@ -608,17 +649,41 @@ class OpenAICompatibleLLMClient:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
 
+    def _retry_wait_seconds(self, base_delay: float, retry_after: Optional[float]) -> float:
+        if retry_after is not None:
+            return min(_LLM_MAX_RETRY_AFTER_SEC, retry_after + random.uniform(0.0, 1.0))
+        return base_delay * random.uniform(0.8, 1.2)
+
+    def _chat_with_retry(self, model: str, system_prompt: str, user_prompt: str, timeout: int) -> str:
+        """对 429 和 5xx 做带抖动的指数退避重试（默认 3 次：5s/15s/30s，优先遵循 Retry-After）。"""
+        total = len(_LLM_RETRY_DELAYS)
+        for attempt in range(total + 1):
+            try:
+                return self._chat_once(model, system_prompt, user_prompt, timeout)
+            except Exception as exc:
+                status = getattr(exc, "status", None)
+                if attempt >= total or not _is_retryable_status(status):
+                    raise
+                wait_sec = self._retry_wait_seconds(_LLM_RETRY_DELAYS[attempt], getattr(exc, "retry_after", None))
+                print(
+                    f"[WARN] {model} 返回 HTTP {status}，{wait_sec:.1f}s 后重试 ({attempt + 1}/{total})...",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                time.sleep(wait_sec)
+        raise RuntimeError("unreachable")
+
     def chat_json(self, system_prompt: str, user_prompt: str, timeout: int = 45) -> str:
-        """主模型限流、超时或服务端错误时，改用 LLM_FALLBACK_MODEL 再试一次。"""
+        """主模型遇 429/5xx 带抖动指数退避重试 3 次（优先 Retry-After），仍失败则改用 LLM_FALLBACK_MODEL（同样重试策略）。"""
         fallback = os.getenv("LLM_FALLBACK_MODEL", "").strip()
         try:
-            return self._chat_once(self.model, system_prompt, user_prompt, timeout)
+            return self._chat_with_retry(self.model, system_prompt, user_prompt, timeout)
         except Exception as exc:
             status = getattr(exc, "status", None)
             if not fallback or fallback == self.model or (status is not None and status < 500 and status != 429):
                 raise
             print(f"[WARN] {self.model} 调用失败({str(exc)[:120]})，改用 {fallback}", file=sys.stderr, flush=True)
-            return self._chat_once(fallback, system_prompt, user_prompt, timeout)
+            return self._chat_with_retry(fallback, system_prompt, user_prompt, timeout)
 
     def _chat_once(self, model: str, system_prompt: str, user_prompt: str, timeout: int) -> str:
         self._validate_ascii_config()
@@ -647,7 +712,7 @@ class OpenAICompatibleLLMClient:
             status, body = _error_detail(exc)
             if status is None:
                 raise
-            raise LLMError(status, body) from exc
+            raise LLMError(status, body, retry_after=_parse_retry_after(exc)) from exc
         try:
             content = data["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError):
