@@ -83,12 +83,59 @@ def parse_sw3_info_df(df: Any) -> List[Dict[str, str]]:
     return out
 
 
+_SWS_CURRENT_URL = "https://www.swsresearch.com/institute-sw/api/index_publish/current/"
+_SWS_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+}
+
+
+def _fetch_sw3_list_direct(indextype: str = "三级行业") -> List[Dict[str, str]]:
+    """直连申万宏源官方 JSON API 分页获取全量申万三级代码与名称（绕开 AkShare 列表接口 bug）。"""
+    import math
+    import requests  # type: ignore
+
+    session = requests.Session()
+    session.verify = False
+    r = session.get(_SWS_CURRENT_URL, params={"page": "1", "page_size": "50", "indextype": indextype}, headers=_SWS_HEADERS, timeout=20)
+    r.raise_for_status()
+    data = (r.json() or {}).get("data") or {}
+    results = list(data.get("results") or [])
+    if not results:
+        raise RuntimeError(f"申万官网返回空结果（indextype={indextype}）")
+    total_num = int(data.get("count") or len(results))
+    total_page = max(1, math.ceil(total_num / 50))
+    for page in range(2, total_page + 1):
+        time.sleep(0.3)
+        rp = session.get(_SWS_CURRENT_URL, params={"page": str(page), "page_size": "50", "indextype": indextype}, headers=_SWS_HEADERS, timeout=20)
+        rp.raise_for_status()
+        pdata = (rp.json() or {}).get("data") or {}
+        results.extend(pdata.get("results") or [])
+
+    out: List[Dict[str, str]] = []
+    seen = set()
+    for row in results:
+        code = _clean_sw_code(row.get("swindexcode") or row.get("code") or "")
+        name = str(row.get("swindexname") or row.get("name") or "").strip()
+        if not code or not name or code in seen:
+            continue
+        seen.add(code)
+        out.append({"code": code, "name": name, "sw2": "", "sw1": ""})
+    out.sort(key=lambda x: x["code"])
+    return out
+
+
 def _default_list_fetcher() -> Any:
+    try:
+        rows = _fetch_sw3_list_direct("三级行业")
+        if rows:
+            return rows
+    except Exception as exc:
+        print(f"[WARN] 直连申万官网三级清单失败({exc})，尝试 AkShare 回退...", file=sys.stderr, flush=True)
     import akshare as ak  # type: ignore
 
     fn = getattr(ak, "index_third_info_sw", None) or getattr(ak, "sw_index_third_info", None)
     if fn is None:
-        raise RuntimeError("当前 AkShare 版本既无 index_third_info_sw 也无 sw_index_third_info")
+        raise RuntimeError("申万官网直连与 AkShare 清单接口均不可用")
     return fn()
 
 
@@ -118,8 +165,11 @@ def fetch_all_sw3_klines(
     root = _resolve_data_root(data_root)
     target_file = Path(out_path) if out_path else (root / "raw" / "sw3_klines_official.json")
 
-    info_df = (list_fetcher or _default_list_fetcher)()
-    targets = parse_sw3_info_df(info_df)
+    info_raw = (list_fetcher or _default_list_fetcher)()
+    if isinstance(info_raw, list):
+        targets = info_raw
+    else:
+        targets = parse_sw3_info_df(info_raw)
     if only:
         only_set = {_clean_sw_code(x) or x.strip() for x in only if x.strip()}
         targets = [t for t in targets if t["code"] in only_set or t["name"] in only_set]
@@ -131,7 +181,8 @@ def fetch_all_sw3_klines(
         ]
 
     if not targets:
-        print(f"[WARN] 过滤后命中 0 个申万三级（原始共 {len(parse_sw3_info_df(info_df))} 条，列名 {list(info_df.columns) if info_df is not None else []}）", file=sys.stderr, flush=True)
+        raw_count = len(info_raw) if isinstance(info_raw, list) else len(parse_sw3_info_df(info_raw))
+        print(f"[WARN] 过滤后命中 0 个申万三级（原始共 {raw_count} 条）", file=sys.stderr, flush=True)
         return {"total": 0, "ok": 0, "skipped": 0, "failed": []}
 
     if dry_run:
