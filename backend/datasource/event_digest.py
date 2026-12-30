@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import re
+import sys
+import time
 from datetime import timedelta
 from pathlib import Path
 
@@ -71,7 +73,8 @@ status 只能是：已确认、单一来源、传闻。next_date 是原文明确
 快讯有中文也有英文；title 和 summary 一律用中文；不同语言、不同来源报道的同一件事归为一个事件。
 只输出 JSON：{"events":[{"event_id":0,"news_ids":[1],"title":"","summary":"80字内","sectors":[],"status":"","next_date":""}]}
 新事件的 event_id 填 0。"""
-BATCH, MAX_PER_RUN = 60, 240
+BATCH, MAX_PER_RUN = 40, 240
+RETRIES, RETRY_WAIT_SEC = 3, 10
 MAX_AGE_HOURS = 48  # RSS 里带历史条目；周末两天的消息仍能覆盖
 MOVE_RE = re.compile(r"涨超|跌超|涨停|跌停|拉升|走强|走弱|下挫|冲高|回落|异动|震荡|领涨|领跌|高开|低开|收涨|收跌")
 
@@ -123,18 +126,33 @@ def digest(root: Path, *, llm=None) -> dict:
             stats["warning"] = "未配置 LLM_API_KEY，快讯已入库但未归并"
             return stats
         since = stamp(now_bj() - timedelta(days=7))
+        failed_in_row = 0
         for i in range(0, len(picked), BATCH):
             chunk = picked[i:i + BATCH]
             open_events = [dict(e) for e in db.execute(
                 "SELECT id,title FROM events WHERE updated_at>=? ORDER BY updated_at DESC LIMIT 60", (since,))]
             payload = {"sector_list": sectors, "open_events": open_events,
                        "news": [{"id": r["id"], "time": r["published_at"][5:16], "text": r["content"][:260]} for r, _ in chunk]}
-            try:
-                raw = llm.chat_json(PROMPT, json.dumps(payload, ensure_ascii=False), timeout=120)
-                events = json.loads(raw[raw.find("{"): raw.rfind("}") + 1])["events"]
-            except Exception as exc:
-                stats["warning"] = f"归并失败: {str(exc)[:120]}"
-                break  # 这批和之后的保持未分析，下次重试
+            events = None
+            for attempt in range(1, RETRIES + 1):
+                try:
+                    raw = llm.chat_json(PROMPT, json.dumps(payload, ensure_ascii=False), timeout=120)
+                    events = json.loads(raw[raw.find("{"): raw.rfind("}") + 1])["events"]
+                    break
+                except Exception as exc:
+                    error = f"{type(exc).__name__}: {str(exc)[:300]}"
+                    print(f"[WARN] 归并第 {i // BATCH + 1} 批第 {attempt} 次失败: {error}", file=sys.stderr, flush=True)
+                    if attempt < RETRIES:
+                        time.sleep(RETRY_WAIT_SEC * attempt)
+            if events is None:  # 这批保持未分析，下次再试
+                stats["left"] += len(chunk)
+                stats["warning"] = f"归并失败: {error[:120]}"
+                failed_in_row += 1
+                if failed_in_row >= 2:  # 服务端持续异常，不再消耗
+                    stats["left"] += max(0, len(picked) - i - len(chunk))
+                    break
+                continue
+            failed_in_row = 0
             by_id = {r["id"]: (r, t) for r, t in chunk}
             open_ids = {e["id"] for e in open_events}
             for ev in events:

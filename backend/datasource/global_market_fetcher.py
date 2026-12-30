@@ -597,7 +597,10 @@ class OpenAICompatibleLLMClient:
             "Authorization": f"Bearer {self.api_key}",
         }
         data = self._post_json(url, payload, headers, timeout=timeout)
-        content = data["choices"][0]["message"]["content"]
+        try:
+            content = data["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError):
+            raise RuntimeError(f"AI 返回异常: {str(data)[:300]}") from None
         self.session_logs.append(
             {
                 "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),

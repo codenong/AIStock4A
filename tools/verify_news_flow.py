@@ -36,4 +36,17 @@ for good in ("广东2027年度中长期电价涨近25%。", "六部门延续贷�
     assert not ed.is_market_move(good), good
 ns.collect(root, "sina", lambda s: [{"时间": "2020-01-01 00:00:00", "内容": "国会通过旧法案。"}])
 assert ed.digest(root, llm=LLM())["filtered"] == 0               # 超过 48 小时不送 AI
+# 第一批一直失败: 后面的批次照常处理，失败的留到下次
+ed.RETRY_WAIT_SEC, ed.BATCH = 0, 2
+ns.collect(root, "sina", lambda s: [{"时间": ns.stamp(ns.now_bj()), "内容": f"国会通过法案{i}号，内容{i}。"} for i in range(4)])
+class Flaky(LLM):
+    n = 0
+    def chat_json(self, s, u, timeout=0):
+        Flaky.n += 1
+        if Flaky.n <= 3:
+            raise RuntimeError("HTTP 500")
+        return super().chat_json(s, u)
+r = ed.digest(root, llm=Flaky())
+assert r["events"] == 1 and r["left"] == 2 and "500" in r["warning"], r
+assert ed.digest(root, llm=LLM())["filtered"] == 2
 print("OK")
