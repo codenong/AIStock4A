@@ -519,6 +519,14 @@ class MultiSourceQuoteProvider:
 YahooChartQuoteProvider = MultiSourceQuoteProvider
 
 
+def reasoning_effort(model: str) -> str:
+    """推理深度。LLM_REASONING_EFFORT 优先(设 none 则不传)；GLM-5.3/5.4 不能关思考且默认 max，这里默认 low。"""
+    value = os.getenv("LLM_REASONING_EFFORT", "").strip().lower()
+    if value:
+        return "" if value == "none" else value
+    return "low" if str(model).lower().startswith(("glm-5.3", "glm-5.4")) else ""
+
+
 class OpenAICompatibleLLMClient:
     """复用 .env 中配置的 OpenAI 兼容接口 (DeepSeek / 通义等)。"""
 
@@ -592,6 +600,9 @@ class OpenAICompatibleLLMClient:
             "temperature": 0.2,
             "response_format": {"type": "json_object"},
         }
+        effort = reasoning_effort(self.model)
+        if effort:
+            payload["reasoning_effort"] = effort
         headers = {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {self.api_key}",

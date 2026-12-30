@@ -136,7 +136,7 @@ def digest(root: Path, *, llm=None) -> dict:
             events = None
             for attempt in range(1, RETRIES + 1):
                 try:
-                    raw = llm.chat_json(PROMPT, json.dumps(payload, ensure_ascii=False), timeout=120)
+                    raw = llm.chat_json(PROMPT, json.dumps(payload, ensure_ascii=False), timeout=180)
                     events = json.loads(raw[raw.find("{"): raw.rfind("}") + 1])["events"]
                     break
                 except Exception as exc:
