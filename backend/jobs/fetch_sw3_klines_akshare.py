@@ -60,7 +60,7 @@ def parse_sw3_info_df(df: Any) -> List[Dict[str, str]]:
     cols = [str(c) for c in list(df.columns)]
     c_code = _pick_col(cols, ("指数代码", "代码", "code"))
     c_name = _pick_col(cols, ("指数名称", "名称", "name"))
-    c_sw2 = _pick_col(cols, ("二级行业", "所属二级", "行业二级"))
+    c_sw2 = _pick_col(cols, ("上级行业", "二级行业", "所属二级", "行业二级", "父级行业"))
     c_sw1 = _pick_col(cols, ("一级行业", "所属一级", "行业一级"))
     if not (c_code and c_name):
         raise ValueError(f"申万三级清单列名异常: {cols}")
@@ -86,7 +86,10 @@ def parse_sw3_info_df(df: Any) -> List[Dict[str, str]]:
 def _default_list_fetcher() -> Any:
     import akshare as ak  # type: ignore
 
-    return ak.sw_index_third_info()
+    fn = getattr(ak, "index_third_info_sw", None) or getattr(ak, "sw_index_third_info", None)
+    if fn is None:
+        raise RuntimeError("当前 AkShare 版本既无 index_third_info_sw 也无 sw_index_third_info")
+    return fn()
 
 
 def _default_hist_fetcher(sw_code: str) -> Any:
@@ -126,6 +129,10 @@ def fetch_all_sw3_klines(
             t for t in targets
             if any(k in t["name"] or k in t["sw2"] or k in t["sw1"] for k in kws)
         ]
+
+    if not targets:
+        print(f"[WARN] 过滤后命中 0 个申万三级（原始共 {len(parse_sw3_info_df(info_df))} 条，列名 {list(info_df.columns) if info_df is not None else []}）", file=sys.stderr, flush=True)
+        return {"total": 0, "ok": 0, "skipped": 0, "failed": []}
 
     if dry_run:
         print(f"[DRY-RUN] 命中 {len(targets)} 个申万三级 -> {target_file} (start>={start_date}, gap={gap_min}~{gap_max}s)")
