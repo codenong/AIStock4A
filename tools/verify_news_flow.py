@@ -17,6 +17,8 @@ assert r["filtered"] == 1 and "未配置" in r["warning"], r
 class LLM:
     available = True
     def chat_json(self, s, u, timeout=0):
+        if "events" in json.loads(u):          # 二次合并请求
+            return json.dumps({"groups": []})
         ids = [n["id"] for n in json.loads(u)["news"]]
         return json.dumps({"events": [{"event_id": 0, "news_ids": ids, "title": "稀土出口或收紧", "summary": "s",
                                        "sectors": ["稀土", "不存在"], "status": "单一来源", "next_date": ""}]})
@@ -77,4 +79,18 @@ def post(self, url, payload, headers, timeout=0):
     return {"choices": [{"message": {"content": "{}"}}]}
 C._post_json = post
 assert C().chat_json("s", "u") == "{}" and sent[0]["reasoning_effort"] == "low" and sent[1]["thinking"] == {"type": "disabled"}
+# 二次合并: 快讯多的保留，板块取并集，忽略不存在的 id
+db = ns.connect(root)
+db.execute("DELETE FROM events"); db.execute("UPDATE news SET event_id=NULL")
+now_s = ns.stamp(ns.now_bj())
+for i, sec in ((101, '["稀土"]'), (102, '["军工"]'), (103, '[]')):
+    db.execute("INSERT INTO events VALUES(?,?,?,?,?,?,?,?,?)", (i, f"e{i}", "", sec, "", "", "", now_s, now_s))
+db.execute("UPDATE news SET event_id=102 WHERE id IN (SELECT id FROM news LIMIT 3)")
+class Merge:
+    def chat_json(self, s, u, timeout=0):
+        return json.dumps({"groups": [{"ids": [101, 102, 999], "title": "合并"}]})
+assert ed.merge_events(db, Merge()) == 1
+rows = {e["id"]: dict(e) for e in db.execute("SELECT * FROM events")}
+assert set(rows) == {102, 103} and json.loads(rows[102]["sectors"]) == ["稀土", "军工"] and rows[102]["title"] == "合并", rows
+db.close()
 print("OK")

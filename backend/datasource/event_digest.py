@@ -74,6 +74,51 @@ status 只能是：已确认、单一来源、传闻。next_date 是原文明确
 只输出 JSON：{"events":[{"event_id":0,"news_ids":[1],"title":"","summary":"80字内","sectors":[],"status":"","next_date":""}]}
 新事件的 event_id 填 0。"""
 BATCH, MAX_PER_RUN = 40, 240
+MERGE_HOURS = 48
+MERGE_PROMPT = """下面是财经事件标题列表。找出讲同一件事的事件：同一行动本身及其引发的回应、谴责、抗议、听证、后续进展算同一件事。
+只是同一行业或同一国家的不同事情，不要合并。拿不准就不合并。
+只输出 JSON：{"groups":[{"ids":[1,2],"title":"合并后的标题(25字内)"}]}，没有可合并的输出 {"groups":[]}。"""
+
+
+def merge_events(db, llm) -> int:
+    """归并分批进行，同一件事可能被拆开；这里只送标题再合并一次。返回并掉的事件数。"""
+    since = stamp(now_bj() - timedelta(hours=MERGE_HOURS))
+    events = {e["id"]: dict(e) for e in db.execute("SELECT * FROM events WHERE updated_at>=?", (since,))}
+
+    def ask(items):
+        payload = {"events": [{"id": e["id"], "title": e["title"]} for e in items]}
+        try:
+            raw = llm.chat_json(MERGE_PROMPT, json.dumps(payload, ensure_ascii=False), timeout=180)
+            return json.loads(raw[raw.find("{"): raw.rfind("}") + 1])["groups"]
+        except Exception as exc:
+            if is_content_rejected(exc) and len(items) > 3:  # 对半分开，跳过被拒的标题
+                return ask(items[:len(items) // 2]) + ask(items[len(items) // 2:])
+            if is_content_rejected(exc):
+                return []
+            raise
+
+    if len(events) < 2:
+        return 0
+    merged = 0
+    for group in ask(list(events.values())):
+        ids = [i for i in dict.fromkeys(group.get("ids", [])) if i in events]
+        if len(ids) < 2:
+            continue
+        counts = {i: db.execute("SELECT COUNT(*) FROM news WHERE event_id=?", (i,)).fetchone()[0] for i in ids}
+        keep = max(ids, key=counts.get)  # 保留快讯最多的那条
+        sectors = list(dict.fromkeys(s for i in ids for s in json.loads(events[i]["sectors"])))
+        first = min(events[i]["first_published"] for i in ids)
+        db.execute("UPDATE events SET title=?, sectors=?, first_published=?, updated_at=? WHERE id=?",
+                   (str(group.get("title") or events[keep]["title"])[:60], json.dumps(sectors, ensure_ascii=False),
+                    first, stamp(now_bj()), keep))
+        for i in ids:
+            if i != keep:
+                db.execute("UPDATE news SET event_id=? WHERE event_id=?", (keep, i))
+                db.execute("DELETE FROM events WHERE id=?", (i,))
+                events.pop(i)
+                merged += 1
+        db.commit()
+    return merged
 RETRIES, RETRY_WAIT_SEC = 3, 10
 MAX_AGE_HOURS = 48  # RSS 里带历史条目；周末两天的消息仍能覆盖
 MOVE_RE = re.compile(r"涨超|跌超|涨停|跌停|拉升|走强|走弱|下挫|冲高|回落|异动|震荡|领涨|领跌|高开|低开|收涨|收跌")
@@ -195,6 +240,11 @@ def digest(root: Path, *, llm=None) -> dict:
                 db.executemany("UPDATE news SET event_id=? WHERE id=?", [(eid, n) for n in ids])
             db.executemany("UPDATE news SET analyzed=1 WHERE id=?", [(n,) for n in by_id])
             db.commit()
+        if picked:
+            try:
+                stats["merged"] = merge_events(db, llm)
+            except Exception as exc:
+                stats["warning"] = stats["warning"] or f"合并失败: {str(exc)[:120]}"
         return stats
     finally:
         db.close()

@@ -799,9 +799,15 @@
         document.getElementById("eventCount").textContent = events.length;
         document.getElementById("moveList").innerHTML = (d.moves || []).map(m =>
           `<p>${esc(m.date)} <b>${esc(m.sector)}</b> ${m.explained ? esc(m.event_ids.map(i => byId[i]).filter(Boolean).join("；")) : '<span class="badge badge-amber">无解释异动</span>'}</p>`).join("");
+        const sorted = [...events].sort((x, y) => y.news_count - x.news_count);
+        const table = rows => `<table><tr><th>最早发布</th><th>事件</th><th>板块</th><th>状态</th><th>下一节点</th><th>快讯数</th></tr>${rows.map(e =>
+          `<tr><td>${esc(e.first_published.slice(5, 16))}</td><td title="${esc(e.summary)}">${esc(e.title)}</td><td>${esc(e.sectors.join("、"))}</td><td>${esc(e.status)}</td><td>${esc(e.next_date)}</td><td>${esc(e.news_count)}</td></tr>`).join("")}</table>`;
+        const sector = sorted.filter(e => e.sectors.length);
+        const macro = sorted.filter(e => !e.sectors.length && e.news_count >= 3);
+        const other = sorted.filter(e => !e.sectors.length && e.news_count < 3);
         document.getElementById("eventList").innerHTML = events.length
-          ? `<table><tr><th>最早发布</th><th>事件</th><th>板块</th><th>状态</th><th>下一节点</th><th>快讯数</th></tr>${events.map(e =>
-              `<tr><td>${esc(e.first_published.slice(5, 16))}</td><td title="${esc(e.summary)}">${esc(e.title)}</td><td>${esc(e.sectors.join("、"))}</td><td>${esc(e.status)}</td><td>${esc(e.next_date)}</td><td>${esc(e.news_count)}</td></tr>`).join("")}</table>`
+          ? `<h3>板块相关 ${sector.length}</h3>${table(sector)}<h3>宏观与地缘 ${macro.length}</h3>${table(macro)}`
+            + (other.length ? `<details><summary>其他 ${other.length}</summary>${table(other)}</details>` : "")
           : "暂无事件";
       } catch (e) {
         document.getElementById("eventList").textContent = "加载失败: " + e.message;

@@ -1,5 +1,5 @@
 """快讯后台(来源见 config/news_feeds.json): 按间隔采集；08:30 归并，19:30 归并并倒查热度板块。
-手动: PYTHONPATH=backend python -m jobs.news_flow [collect|digest]"""
+手动: PYTHONPATH=backend python -m jobs.news_flow [collect|digest|merge]"""
 from __future__ import annotations
 
 import os
@@ -8,7 +8,8 @@ import time
 from pathlib import Path
 
 from datasource.env_loader import load_dotenv_safe
-from datasource.event_digest import digest, trace_moves
+from datasource.event_digest import digest, merge_events, trace_moves
+from datasource.global_market_fetcher import OpenAICompatibleLLMClient
 from datasource.job_run_logger import run_with_job_log
 from datasource.news_store import SOURCES, collect, connect, now_bj
 
@@ -74,6 +75,10 @@ def main() -> int:
                 print(s, "新增", collect(root, s))
             except Exception as exc:
                 print(s, "失败", type(exc).__name__, exc)
+    elif "merge" in sys.argv:
+        db = connect(root)
+        print("合并掉", merge_events(db, OpenAICompatibleLLMClient()), "个事件")
+        db.close()
     elif "digest" in sys.argv:
         r = run_digest(root, trace=True)
         print(r)
