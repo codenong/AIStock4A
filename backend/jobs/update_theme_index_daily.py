@@ -1,32 +1,34 @@
-"""中证主题/行业指数（~275 个）每日自动增量更新脚本。
+"""中证主题/行业指数（~275 个）每日增量更新脚本（单指数单文件，存入 topdown/kline_cache/）。
 
-数据来源：中证指数公司官网公开 JSON 接口（免费、无 Token、不走东财风控）：
-  https://www.csindex.com.cn/csindex-home/perf/index-perf
-
-读写文件：
-  - 清单：data/raw/theme_index_list.csv（缺失时从现有 theme_index_daily.csv.gz 自动提取 code+name）
-  - 日线：data/raw/theme_index_daily.csv.gz（字段：code,name,date,close,amount，amount 单位：亿元）
+存储位置（与个股 sh*/sz* 文件互不冲突）：
+  data/topdown/kline_cache/csi_<code>.json
+  格式：{"code": "399994", "name": "信息安全", "source": "csindex", "bars": [["2023-01-03", close, amount], ...]}
 
 特点：
-  1. 增量拉取：每个指数仅请求 [末日期 - 3 天, 今天] 的窗口，日常更新 ~1 分钟完成。
-  2. 幂等合并：保留历史全部行，按 (code, date) 去重覆盖最新值，原子写回 .csv.gz。
-  3. 温和节流：每次请求随机等待 0.15~0.35s，单指数失败自动重试 2 次。
+  1. 只写有新增或修正的单个指数 JSON，绝不重写全量历史大文件。
+  2. 支持一键从已有 theme_index_daily.csv.gz 拆分为单指数缓存（--migrate-from）。
+  3. 直连中证官网公开 JSON 接口（csindex.com.cn），免费无 Token、不走东财风控。
 
 用法（仓库根目录）：
+  # 1) 一次性把现有 csv.gz 拆分进 backend/data/topdown/kline_cache/csi_*.json
+  PYTHONPATH=backend .venv/bin/python -m jobs.update_theme_index_daily --migrate-from data/raw/theme_index_daily.csv.gz
+
+  # 2) 日常增量更新（先单只验证再跑全量）
+  PYTHONPATH=backend .venv/bin/python -m jobs.update_theme_index_daily --only 399994
   PYTHONPATH=backend .venv/bin/python -m jobs.update_theme_index_daily
-  PYTHONPATH=backend .venv/bin/python -m jobs.update_theme_index_daily --only 399994,931247
-  PYTHONPATH=backend .venv/bin/python -m jobs.update_theme_index_daily --dry-run
 """
 from __future__ import annotations
 
 import argparse
 import csv
 import gzip
+import json
 import os
 import random
 import re
 import sys
 import time
+from collections import defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -39,6 +41,7 @@ CSI_HEADERS = {
     ),
     "Referer": "https://www.csindex.com.cn/",
 }
+CACHE_PREFIX = "csi_"
 
 
 def _resolve_data_root(data_root: Optional[Path] = None) -> Path:
@@ -48,6 +51,15 @@ def _resolve_data_root(data_root: Optional[Path] = None) -> Path:
     if env:
         return Path(env)
     return Path(__file__).resolve().parents[1] / "data"
+
+
+def cache_dir(data_root: Path) -> Path:
+    return data_root / "topdown" / "kline_cache"
+
+
+def index_cache_path(data_root: Path, code: str) -> Path:
+    safe = re.sub(r"[^A-Za-z0-9_-]", "", str(code).strip())
+    return cache_dir(data_root) / f"{CACHE_PREFIX}{safe}.json"
 
 
 def _fmt_date_dash(raw: Any) -> str:
@@ -71,12 +83,27 @@ def _to_float(val: Any) -> Optional[float]:
         return None
 
 
-def parse_csi_perf_payload(payload: Dict[str, Any], code: str, name: str) -> List[Dict[str, str]]:
-    """解析中证官网 index-perf 返回 JSON 为 [{code,name,date,close,amount}, ...]。"""
+def _read_index_cache(path: Path) -> Dict[str, Any]:
+    try:
+        d = json.loads(path.read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_json_atomic(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def parse_csi_perf_payload(payload: Dict[str, Any]) -> List[List[Any]]:
+    """解析中证官网 index-perf 返回 JSON 为 [[date, close, amount], ...]。"""
     items = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(items, list):
         return []
-    out: List[Dict[str, str]] = []
+    out: List[List[Any]] = []
     for row in items:
         if not isinstance(row, dict):
             continue
@@ -85,70 +112,93 @@ def parse_csi_perf_payload(payload: Dict[str, Any], code: str, name: str) -> Lis
         amt = _to_float(row.get("tradingValue"))
         if amt is None:
             amt = _to_float(row.get("amount"))
-        if not dt or close is None or close <= 0:
+        if not dt or close is None or close <= 0 or amt is None or amt <= 0:
             continue
-        if amt is None or amt <= 0:
-            continue
-        out.append({
-            "code": code,
-            "name": name,
-            "date": dt,
-            "close": f"{close:.2f}",
-            "amount": f"{amt:.2f}",
-        })
+        out.append([dt, round(close, 2), round(amt, 2)])
+    out.sort(key=lambda b: b[0])
     return out
 
 
-def _load_daily_gz(path: Path) -> Dict[Tuple[str, str], Dict[str, str]]:
-    rows: Dict[Tuple[str, str], Dict[str, str]] = {}
-    if not path.exists():
-        return rows
-    opener = gzip.open if str(path).endswith(".gz") else open
-    with opener(path, "rt", encoding="utf-8-sig") as f:
+def _merge_bars(old_bars: List[List[Any]], new_bars: List[List[Any]]) -> Tuple[List[List[Any]], int, int]:
+    """按日期合并，返回 (merged_bars, added_count, updated_count)。"""
+    by_d: Dict[str, List[Any]] = {}
+    for b in old_bars:
+        if isinstance(b, list) and len(b) >= 3:
+            by_d[str(b[0])] = [str(b[0]), float(b[1]), float(b[2])]
+    added = 0
+    updated = 0
+    for b in new_bars:
+        d = str(b[0])
+        val = [d, float(b[1]), float(b[2])]
+        if d in by_d:
+            if by_d[d][1] != val[1] or by_d[d][2] != val[2]:
+                by_d[d] = val
+                updated += 1
+        else:
+            by_d[d] = val
+            added += 1
+    merged = [by_d[k] for k in sorted(by_d.keys())]
+    return merged, added, updated
+
+
+def migrate_from_csv(src_path: Path, *, data_root: Optional[Path] = None) -> Dict[str, Any]:
+    """一次性把 theme_index_daily.csv(.gz) 拆分为 kline_cache/csi_<code>.json。"""
+    root = _resolve_data_root(data_root)
+    if not src_path.exists():
+        raise FileNotFoundError(f"未找到迁移源文件: {src_path}")
+    opener = gzip.open if str(src_path).endswith(".gz") else open
+    grouped: Dict[str, List[List[Any]]] = defaultdict(list)
+    names: Dict[str, str] = {}
+    with opener(src_path, "rt", encoding="utf-8-sig") as f:
         for r in csv.DictReader(f):
             c = str(r.get("code") or "").strip()
             d = _fmt_date_dash(r.get("date"))
-            if not c or not d:
+            cl = _to_float(r.get("close"))
+            am = _to_float(r.get("amount"))
+            if not c or not d or cl is None or am is None or cl <= 0 or am <= 0:
                 continue
-            rows[(c, d)] = {
+            names[c] = str(r.get("name") or c).strip()
+            grouped[c].append([d, round(cl, 2), round(am, 2)])
+
+    written = 0
+    added_total = 0
+    now_s = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    for c, new_bars in sorted(grouped.items()):
+        p = index_cache_path(root, c)
+        old = _read_index_cache(p)
+        merged, added, updated = _merge_bars(old.get("bars") or [], new_bars)
+        if added or updated or not p.exists():
+            _write_json_atomic(p, {
                 "code": c,
-                "name": str(r.get("name") or c).strip(),
-                "date": d,
-                "close": str(r.get("close") or "").strip(),
-                "amount": str(r.get("amount") or "").strip(),
-            }
-    return rows
+                "name": names.get(c, c),
+                "source": "csindex",
+                "updated_at": now_s,
+                "bars": merged,
+            })
+            written += 1
+            added_total += added
+    print(f"迁移完成：拆分/更新 {written} 个文件（共 {len(grouped)} 个指数，新增 {added_total} 行）-> {cache_dir(root)}", flush=True)
+    return {"indices": len(grouped), "files_written": written, "added_rows": added_total, "cache_dir": str(cache_dir(root))}
 
 
-def _save_daily_gz_atomic(path: Path, rows: Dict[Tuple[str, str], Dict[str, str]]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    ordered = [rows[k] for k in sorted(rows.keys())]
-    if str(path).endswith(".gz"):
-        with gzip.open(tmp, "wt", encoding="utf-8", newline="") as f:
-            w = csv.DictWriter(f, fieldnames=["code", "name", "date", "close", "amount"])
-            w.writeheader()
-            w.writerows(ordered)
-    else:
-        with open(tmp, "w", encoding="utf-8", newline="") as f:
-            w = csv.DictWriter(f, fieldnames=["code", "name", "date", "close", "amount"])
-            w.writeheader()
-            w.writerows(ordered)
-    os.replace(tmp, path)
-
-
-def _load_index_list(list_path: Path, existing: Dict[Tuple[str, str], Dict[str, str]]) -> List[Tuple[str, str]]:
+def _load_targets(root: Path, list_path: Optional[Path] = None) -> List[Tuple[str, str]]:
     out: Dict[str, str] = {}
-    if list_path.exists():
-        with open(list_path, "r", encoding="utf-8-sig") as f:
+    lf = Path(list_path) if list_path else (root / "raw" / "theme_index_list.csv")
+    if lf.exists():
+        with open(lf, "r", encoding="utf-8-sig") as f:
             for r in csv.DictReader(f):
                 c = str(r.get("指数代码") or r.get("code") or "").strip()
                 nm = str(r.get("指数简称") or r.get("name") or c).strip()
                 if c:
                     out[c] = nm
-    if not out:
-        for (c, _), r in existing.items():
-            out.setdefault(c, r.get("name") or c)
+    cdir = cache_dir(root)
+    if cdir.exists():
+        for p in sorted(cdir.glob(f"{CACHE_PREFIX}*.json")):
+            d = _read_index_cache(p)
+            c = str(d.get("code") or p.stem[len(CACHE_PREFIX):]).strip()
+            nm = str(d.get("name") or c).strip()
+            if c:
+                out.setdefault(c, nm)
     return [(c, out[c]) for c in sorted(out.keys())]
 
 
@@ -168,7 +218,6 @@ def _default_fetcher(code: str, start_dash: str, end_dash: str) -> Dict[str, Any
 def update_theme_indices(
     data_root: Optional[Path] = None,
     *,
-    daily_path: Optional[Path] = None,
     list_path: Optional[Path] = None,
     default_start: str = "2023-01-01",
     end_date: str = "",
@@ -182,55 +231,49 @@ def update_theme_indices(
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> Dict[str, Any]:
     root = _resolve_data_root(data_root)
-    daily_file = Path(daily_path) if daily_path else (root / "raw" / "theme_index_daily.csv.gz")
-    list_file = Path(list_path) if list_path else (root / "raw" / "theme_index_list.csv")
     end_dash = _fmt_date_dash(end_date) if end_date else datetime.now().strftime("%Y-%m-%d")
-
-    existing = _load_daily_gz(daily_file)
-    targets = _load_index_list(list_file, existing)
+    targets = _load_targets(root, list_path=list_path)
     if only:
         only_set = {x.strip() for x in only if x.strip()}
         targets = [(c, nm) for c, nm in targets if c in only_set or nm in only_set]
 
-    # 计算每个指数当前末日期
-    last_by_code: Dict[str, str] = {}
-    for (c, d) in existing.keys():
-        if c not in last_by_code or d > last_by_code[c]:
-            last_by_code[c] = d
-
     if dry_run:
-        print(f"[DRY-RUN] 目标 {len(targets)} 个主题指数 -> {daily_file} (end={end_dash}, existing_rows={len(existing)})")
+        print(f"[DRY-RUN] 目标 {len(targets)} 个主题指数 -> {cache_dir(root)}/{CACHE_PREFIX}*.json (end={end_dash})")
         for c, nm in targets[:10]:
-            print(f"  {c} ({nm}) last={last_by_code.get(c, 'NONE')}")
-        return {"total": len(targets), "ok": 0, "added_rows": 0, "failed": []}
+            old = _read_index_cache(index_cache_path(root, c))
+            bars = old.get("bars") or []
+            print(f"  {c} ({nm}) bars={len(bars)} last={bars[-1][0] if bars else 'NONE'}")
+        return {"total": len(targets), "ok": 0, "files_written": 0, "added_rows": 0, "failed": []}
 
     fetch_fn = fetcher or _default_fetcher
     ok = 0
+    files_written = 0
     added_rows = 0
     updated_rows = 0
     failed: List[Dict[str, str]] = []
+    latest_date = ""
     t0 = time.time()
 
     for idx, (code, name) in enumerate(targets, 1):
-        prev_last = last_by_code.get(code, "")
+        p = index_cache_path(root, code)
+        old = _read_index_cache(p)
+        old_bars = old.get("bars") or []
+        prev_last = str(old_bars[-1][0]) if old_bars else ""
         if prev_last:
             try:
-                start_dt = datetime.strptime(prev_last, "%Y-%m-%d") - timedelta(days=overlap_days)
-                start_dash = start_dt.strftime("%Y-%m-%d")
+                start_dash = (datetime.strptime(prev_last, "%Y-%m-%d") - timedelta(days=overlap_days)).strftime("%Y-%m-%d")
             except ValueError:
                 start_dash = default_start
         else:
             start_dash = default_start
-
         if start_dash > end_dash:
             start_dash = end_dash
 
         last_err = ""
-        parsed: List[Dict[str, str]] = []
+        parsed: List[List[Any]] = []
         for attempt in range(retries + 1):
             try:
-                payload = fetch_fn(code, start_dash, end_dash)
-                parsed = parse_csi_perf_payload(payload, code, name)
+                parsed = parse_csi_perf_payload(fetch_fn(code, start_dash, end_dash))
                 last_err = ""
                 break
             except Exception as exc:
@@ -243,49 +286,50 @@ def update_theme_indices(
             print(f"[{idx:3d}/{len(targets)}] [FAIL] {code}({name}): {last_err}", file=sys.stderr, flush=True)
         else:
             ok += 1
-            for row in parsed:
-                key = (row["code"], row["date"])
-                if key in existing:
-                    if existing[key]["close"] != row["close"] or existing[key]["amount"] != row["amount"]:
-                        existing[key] = row
-                        updated_rows += 1
-                else:
-                    existing[key] = row
-                    added_rows += 1
+            merged, added, updated = _merge_bars(old_bars, parsed)
+            if merged:
+                latest_date = max(latest_date, str(merged[-1][0]))
+            if added or updated or not p.exists():
+                _write_json_atomic(p, {
+                    "code": code,
+                    "name": name or str(old.get("name") or code),
+                    "source": "csindex",
+                    "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    "bars": merged,
+                })
+                files_written += 1
+                added_rows += added
+                updated_rows += updated
             if idx % 50 == 0 or idx == len(targets):
                 print(
-                    f"[{idx:3d}/{len(targets)}] 进度: 成功 {ok} · 新增 {added_rows} 行 · 修正 {updated_rows} 行 · 失败 {len(failed)}",
+                    f"[{idx:3d}/{len(targets)}] 进度: 成功 {ok} · 写入 {files_written} 文件 · 新增 {added_rows} 行 · 修正 {updated_rows} 行 · 失败 {len(failed)}",
                     flush=True,
                 )
 
         if idx < len(targets):
             sleep_fn(random.uniform(gap_min, gap_max))
 
-    if ok > 0:
-        _save_daily_gz_atomic(daily_file, existing)
-
-    latest_overall = max((d for (_, d) in existing.keys()), default="")
     elapsed = time.time() - t0
     print(
-        f"完成：成功 {ok}/{len(targets)} · 新增 {added_rows} 行 · 修正 {updated_rows} 行 · "
-        f"失败 {len(failed)} · 最新日 {latest_overall} · 耗时 {elapsed:.1f}s -> {daily_file}",
+        f"完成：成功 {ok}/{len(targets)} · 写入 {files_written} 文件 · 新增 {added_rows} 行 · "
+        f"修正 {updated_rows} 行 · 失败 {len(failed)} · 最新日 {latest_date} · 耗时 {elapsed:.1f}s -> {cache_dir(root)}",
         flush=True,
     )
     return {
         "total": len(targets),
         "ok": ok,
+        "files_written": files_written,
         "added_rows": added_rows,
         "updated_rows": updated_rows,
         "failed": failed,
-        "latest_date": latest_overall,
-        "total_rows": len(existing),
-        "output": str(daily_file),
+        "latest_date": latest_date,
+        "cache_dir": str(cache_dir(root)),
     }
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    ap = argparse.ArgumentParser(description="增量更新中证主题/行业指数日线 (theme_index_daily.csv.gz)")
-    ap.add_argument("--daily", default="", help="日线文件路径（默认 data/raw/theme_index_daily.csv.gz）")
+    ap = argparse.ArgumentParser(description="增量更新中证主题/行业指数日线到 topdown/kline_cache/csi_*.json")
+    ap.add_argument("--migrate-from", default="", help="一次性把已有 theme_index_daily.csv(.gz) 拆分为 csi_*.json")
     ap.add_argument("--list", dest="list_path", default="", help="清单路径（默认 data/raw/theme_index_list.csv）")
     ap.add_argument("--start", default="2023-01-01", help="新指数默认起始日期")
     ap.add_argument("--end", default="", help="结束日期 YYYY-MM-DD（默认今天）")
@@ -296,9 +340,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--dry-run", action="store_true", help="仅打印待更新清单")
     args = ap.parse_args(argv)
 
+    if args.migrate_from:
+        migrate_from_csv(Path(args.migrate_from))
+        return 0
+
     only = [x.strip() for x in args.only.split(",") if x.strip()] if args.only else None
     res = update_theme_indices(
-        daily_path=Path(args.daily) if args.daily else None,
         list_path=Path(args.list_path) if args.list_path else None,
         default_start=args.start,
         end_date=args.end,

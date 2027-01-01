@@ -79,29 +79,56 @@ def load_theme_panel(
     *,
     min_history_bars: int = MIN_HISTORY_BARS,
 ) -> Tuple[List[str], List[str], Dict[str, str], Dict[str, List[float]], Dict[str, List[float]], List[float], List[float]]:
-    """读取并清洗 theme_index_daily.csv(.gz)，返回对齐后的时间轴、代码、名称、收盘、成交额、EW 基准和全池总成交额。"""
+    """读取并清洗主题指数日线（支持 kline_cache 目录下的 csi_*.json 或单文件 csv/csv.gz）。"""
     raw: Dict[str, List[Tuple[str, float, float]]] = defaultdict(list)
     names: Dict[str, str] = {}
-    with _open_text(input_path) as f:
-        for r in csv.DictReader(f):
-            c = str(r.get("code") or "").strip()
-            d = str(r.get("date") or "").strip()
-            if not c or not d:
-                continue
+    if input_path.is_dir():
+        for fp in sorted(input_path.glob("csi_*.json")):
             try:
-                cl = float(r["close"])
-                am = float(r["amount"])
-            except (TypeError, ValueError, KeyError):
+                obj = json.loads(fp.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
                 continue
-            if cl <= 0 or am <= 0:
+            c = str(obj.get("code") or fp.stem[4:]).strip()
+            if not c:
                 continue
-            try:
-                if datetime.strptime(d[:10], "%Y-%m-%d").weekday() >= 5:
+            names[c] = str(obj.get("name") or c).strip()
+            for b in obj.get("bars") or []:
+                if not isinstance(b, list) or len(b) < 3:
                     continue
-            except ValueError:
-                continue
-            names[c] = str(r.get("name") or c).strip()
-            raw[c].append((d[:10], cl, am))
+                d = str(b[0])[:10]
+                try:
+                    cl, am = float(b[1]), float(b[2])
+                except (TypeError, ValueError):
+                    continue
+                if cl <= 0 or am <= 0:
+                    continue
+                try:
+                    if datetime.strptime(d, "%Y-%m-%d").weekday() >= 5:
+                        continue
+                except ValueError:
+                    continue
+                raw[c].append((d, cl, am))
+    else:
+        with _open_text(input_path) as f:
+            for r in csv.DictReader(f):
+                c = str(r.get("code") or "").strip()
+                d = str(r.get("date") or "").strip()
+                if not c or not d:
+                    continue
+                try:
+                    cl = float(r["close"])
+                    am = float(r["amount"])
+                except (TypeError, ValueError, KeyError):
+                    continue
+                if cl <= 0 or am <= 0:
+                    continue
+                try:
+                    if datetime.strptime(d[:10], "%Y-%m-%d").weekday() >= 5:
+                        continue
+                except ValueError:
+                    continue
+                names[c] = str(r.get("name") or c).strip()
+                raw[c].append((d[:10], cl, am))
 
     by_code: Dict[str, Dict[str, Tuple[float, float]]] = {}
     for c, rows in raw.items():
@@ -386,7 +413,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(json.dumps(compute_oos_stats(_load_oos_log(log_file)), ensure_ascii=False, indent=2))
         return 0
 
-    inp = Path(args.input) if args.input else (root / "raw" / "theme_index_daily.csv.gz")
+    default_cache = root / "topdown" / "kline_cache"
+    if args.input:
+        inp = Path(args.input)
+    elif list(default_cache.glob("csi_*.json")):
+        inp = default_cache
+    else:
+        inp = root / "raw" / "theme_index_daily.csv.gz"
     res = scan_date(
         inp,
         data_root=root,
