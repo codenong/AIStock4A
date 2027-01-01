@@ -239,11 +239,11 @@ def update_theme_indices(
     end_date: str = "",
     overlap_days: int = 3,
     only: Optional[List[str]] = None,
-    gap_min: float = 0.8,
-    gap_max: float = 1.5,
+    gap_min: float = 10.0,
+    gap_max: float = 12.0,
     retries: int = 1,
     max_consec_ban: int = 3,
-    resume_date: str = "",
+    resume_date: str = "auto",
     dry_run: bool = False,
     fetcher: Optional[Callable[[str, str, str], Dict[str, Any]]] = None,
     sleep_fn: Callable[[float], None] = time.sleep,
@@ -254,6 +254,20 @@ def update_theme_indices(
     if only:
         only_set = {x.strip() for x in only if x.strip()}
         targets = [(c, nm) for c, nm in targets if c in only_set or nm in only_set]
+
+    # resume_date="auto"：若缓存里已有>=20个指数共享最新日期，则默认跳过已到该日期的指数（断点续拉）
+    effective_resume = resume_date.strip()
+    if effective_resume == "auto":
+        last_dates: Dict[str, int] = defaultdict(int)
+        for c, _ in targets:
+            ob = (_read_index_cache(index_cache_path(root, c)).get("bars") or [])
+            if ob:
+                last_dates[str(ob[-1][0])] += 1
+        if last_dates:
+            newest = max(last_dates.keys())
+            effective_resume = newest if (last_dates[newest] >= 20 and len(last_dates) > 1) else ""
+        else:
+            effective_resume = ""
 
     if dry_run:
         print(f"[DRY-RUN] 目标 {len(targets)} 个主题指数 -> {cache_dir(root)}/{CACHE_PREFIX}*.json (end={end_dash})")
@@ -280,7 +294,7 @@ def update_theme_indices(
         old = _read_index_cache(p)
         old_bars = old.get("bars") or []
         prev_last = str(old_bars[-1][0]) if old_bars else ""
-        if resume_date and prev_last >= resume_date:
+        if effective_resume and prev_last >= effective_resume:
             skipped += 1
             continue
         if prev_last:
@@ -373,11 +387,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--start", default="2023-01-01", help="新指数默认起始日期")
     ap.add_argument("--end", default="", help="结束日期 YYYY-MM-DD（默认今天）")
     ap.add_argument("--only", default="", help="只更新指定代码或名称，逗号分隔")
-    ap.add_argument("--gap-min", type=float, default=0.8, help="最小请求间隔秒（默认 0.8）")
-    ap.add_argument("--gap-max", type=float, default=1.5, help="最大请求间隔秒（默认 1.5）")
+    ap.add_argument("--gap-min", type=float, default=10.0, help="最小请求间隔秒（默认 10.0）")
+    ap.add_argument("--gap-max", type=float, default=12.0, help="最大请求间隔秒（默认 12.0）")
     ap.add_argument("--retries", type=int, default=1, help="单指数失败重试次数（默认 1）")
     ap.add_argument("--max-consec-ban", type=int, default=3, help="连续 403/429 熔断阈值（默认 3）")
-    ap.add_argument("--resume-date", default="", help="断点续拉：末日期>=此值的跳过（如 2026-12-31）")
+    ap.add_argument("--resume-date", default="auto", help="断点续拉日期（默认 auto 自动跳过已到最新日的批次；传空字符串禁用）")
     ap.add_argument("--dry-run", action="store_true", help="仅打印待更新清单")
     args = ap.parse_args(argv)
 
