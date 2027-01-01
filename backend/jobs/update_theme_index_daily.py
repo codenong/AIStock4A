@@ -202,15 +202,31 @@ def _load_targets(root: Path, list_path: Optional[Path] = None) -> List[Tuple[st
     return [(c, out[c]) for c in sorted(out.keys())]
 
 
-def _default_fetcher(code: str, start_dash: str, end_dash: str) -> Dict[str, Any]:
-    import requests  # type: ignore
+_CSI_SESSION: Any = None
 
+
+def _get_csi_session() -> Any:
+    global _CSI_SESSION
+    if _CSI_SESSION is None:
+        import requests  # type: ignore
+
+        s = requests.Session()
+        s.headers.update({
+            **CSI_HEADERS,
+            "Accept": "application/json, text/plain, */*",
+            "Accept-Language": "zh-CN,zh;q=0.9",
+        })
+        _CSI_SESSION = s
+    return _CSI_SESSION
+
+
+def _default_fetcher(code: str, start_dash: str, end_dash: str) -> Dict[str, Any]:
     params = {
         "indexCode": code,
         "startDate": _fmt_date_compact(start_dash),
         "endDate": _fmt_date_compact(end_dash),
     }
-    resp = requests.get(CSI_PERF_URL, params=params, headers=CSI_HEADERS, timeout=15)
+    resp = _get_csi_session().get(CSI_PERF_URL, params=params, timeout=15)
     resp.raise_for_status()
     return resp.json()
 
@@ -223,9 +239,11 @@ def update_theme_indices(
     end_date: str = "",
     overlap_days: int = 3,
     only: Optional[List[str]] = None,
-    gap_min: float = 0.15,
-    gap_max: float = 0.35,
-    retries: int = 2,
+    gap_min: float = 0.8,
+    gap_max: float = 1.5,
+    retries: int = 1,
+    max_consec_ban: int = 3,
+    resume_date: str = "",
     dry_run: bool = False,
     fetcher: Optional[Callable[[str, str, str], Dict[str, Any]]] = None,
     sleep_fn: Callable[[float], None] = time.sleep,
@@ -247,6 +265,9 @@ def update_theme_indices(
 
     fetch_fn = fetcher or _default_fetcher
     ok = 0
+    skipped = 0
+    consec_ban = 0
+    aborted = False
     files_written = 0
     added_rows = 0
     updated_rows = 0
@@ -259,6 +280,9 @@ def update_theme_indices(
         old = _read_index_cache(p)
         old_bars = old.get("bars") or []
         prev_last = str(old_bars[-1][0]) if old_bars else ""
+        if resume_date and prev_last >= resume_date:
+            skipped += 1
+            continue
         if prev_last:
             try:
                 start_dash = (datetime.strptime(prev_last, "%Y-%m-%d") - timedelta(days=overlap_days)).strftime("%Y-%m-%d")
@@ -278,13 +302,28 @@ def update_theme_indices(
                 break
             except Exception as exc:
                 last_err = f"{type(exc).__name__}: {str(exc)[:120]}"
+                if "403" in last_err:
+                    break  # 403 立即退出单只重试，避免连续撞墙
                 if attempt < retries:
-                    sleep_fn((attempt + 1) * 1.5 + random.uniform(0.0, 0.5))
+                    sleep_fn((attempt + 1) * 2.0 + random.uniform(0.0, 0.8))
 
         if last_err:
             failed.append({"code": code, "name": name, "error": last_err})
             print(f"[{idx:3d}/{len(targets)}] [FAIL] {code}({name}): {last_err}", file=sys.stderr, flush=True)
+            if "403" in last_err or "429" in last_err:
+                consec_ban += 1
+                if consec_ban >= max_consec_ban:
+                    aborted = True
+                    print(
+                        f"[STOP] 连续 {consec_ban} 次触发 403/429 风控，立即停手避免延长封禁；冷却后再用 --resume-date 续拉。",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    break
+            else:
+                consec_ban = 0
         else:
+            consec_ban = 0
             ok += 1
             merged, added, updated = _merge_bars(old_bars, parsed)
             if merged:
@@ -334,9 +373,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--start", default="2023-01-01", help="新指数默认起始日期")
     ap.add_argument("--end", default="", help="结束日期 YYYY-MM-DD（默认今天）")
     ap.add_argument("--only", default="", help="只更新指定代码或名称，逗号分隔")
-    ap.add_argument("--gap-min", type=float, default=0.15, help="最小请求间隔秒")
-    ap.add_argument("--gap-max", type=float, default=0.35, help="最大请求间隔秒")
-    ap.add_argument("--retries", type=int, default=2, help="单指数失败重试次数")
+    ap.add_argument("--gap-min", type=float, default=0.8, help="最小请求间隔秒（默认 0.8）")
+    ap.add_argument("--gap-max", type=float, default=1.5, help="最大请求间隔秒（默认 1.5）")
+    ap.add_argument("--retries", type=int, default=1, help="单指数失败重试次数（默认 1）")
+    ap.add_argument("--max-consec-ban", type=int, default=3, help="连续 403/429 熔断阈值（默认 3）")
+    ap.add_argument("--resume-date", default="", help="断点续拉：末日期>=此值的跳过（如 2026-12-31）")
     ap.add_argument("--dry-run", action="store_true", help="仅打印待更新清单")
     args = ap.parse_args(argv)
 
@@ -353,6 +394,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         gap_min=args.gap_min,
         gap_max=args.gap_max,
         retries=args.retries,
+        max_consec_ban=args.max_consec_ban,
+        resume_date=args.resume_date,
         dry_run=args.dry_run,
     )
     return 1 if res.get("failed") and res.get("ok", 0) == 0 and not args.dry_run else 0
